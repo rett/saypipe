@@ -6,7 +6,7 @@ connection sharing.
 
 ```
 saypipe myvm foot                 # run foot on myvm, shown here
-saypipe --host-add myvm           # enable myvm (checks it has waypipe)
+saypipe --host-add myvm           # enable myvm and set up recommended remote apps
 saypipe --probe --apply myvm      # test what it supports and turn that on
 saypipe --link-add myvm           # now `myvm foot` works too
 ```
@@ -128,6 +128,80 @@ Options belong to enabled hosts: adding one to a host that isn't enabled yet
 enables it first, with the same check (`--force` works there too). Launching
 doesn't need an enabled host: `saypipe <host> <command>` works for any host
 ssh can reach.
+
+### Recommended remote applications
+
+`saypipe --host-add HOST` checks for remote waypipe, registers the host, then
+installs and applies the recommended app profiles over SSH. Repeating it
+refreshes the profiles. `saypipe --setup-apps HOST` does just the app setup,
+including on previously registered hosts. Ordinary launches do not
+install packages or rewrite application preferences.
+
+```
+saypipe --host-add myvm                  # register and provision recommended apps
+saypipe --setup-apps myvm                # refresh existing host application setup
+saypipe --host-add --no-apps myvm        # register a minimal host
+saypipe --host-add --force myvm          # offline registration, including no app setup
+```
+
+The first profile is Loupe. It installs a viewer with its own header bar and
+window controls, sets its supported image formats as defaults for the SSH
+user, and creates a per-user desktop launcher with direct activation and
+`GSK_RENDERER=cairo`. This avoids the observed intermittent D-Bus launch and
+GPU initialization delays. Cairo reduced first-buffer time from about
+3.2 to 1.4 seconds in workstation-to-host measurements. Large-image zooming
+may use more CPU. These settings apply to Loupe's launcher.
+
+App setup uses Python 3.8 or newer locally and remotely. The installer installs
+local Python when missing; remote setup installs Python when absent. Package
+installation runs as root or through noninteractive `sudo`/`doas`. If the
+account needs a password, install the reported packages in an interactive SSH
+terminal and retry. Existing applications can be configured without privilege.
+Loupe package mappings cover apt, pacman, dnf/yum, zypper and apk. An unavailable
+platform mapping is reported as `SKIP`; the Wayland transport remains usable.
+Package repositories must provide the named packages (including Loupe).
+
+Profiles are JSON data in `scripts/app-profiles/`, or
+`PREFIX/share/saypipe/app-profiles/` for copied system installations.
+`SAYPIPE_APP_PROFILES=/path/to/profiles` selects a custom directory to send
+instead of the bundled profiles. A directory can contain several app profiles.
+For example, after testing an application-specific setting:
+
+```json
+{
+  "schema": 1,
+  "id": "another-viewer",
+  "default": true,
+  "desktop_id": "org.example.Viewer.desktop",
+  "packages": {"apt-get": ["example-viewer", "xdg-utils"]},
+  "environment": {"GSK_RENDERER": "cairo"},
+  "direct_launch": true,
+  "default_mime_types": true
+}
+```
+
+`desktop_id` identifies the package's desktop file. `packages` maps a supported
+package manager to an argument list. `environment` contains literal environment
+values using letters, digits, `_ . : / + -` (no shell commands or whitespace).
+`direct_launch` disables D-Bus desktop activation. `default_mime_types` applies
+the MIME types declared by that desktop file; set it to false for an app that
+should keep its existing associations. Only profiles with `default: true` are
+automatically applied. Additional profiles need their own functional and
+performance validation; the Loupe measurements do not establish a benefit
+for every GTK application.
+
+Prior launcher contents and MIME defaults are saved under
+`~/.local/state/saypipe/apps/` on the target host. Reapplying a profile refreshes
+an unchanged managed launcher from the current package desktop file. Edited
+launchers or intentional changes to managed MIME defaults are preserved and
+reported as conflicts. Failures return nonzero; registration is retained so
+`--setup-apps HOST` can retry. Uninstalling saypipe keeps the applications and
+their per-user settings. The helper's `--check` mode reports readiness without
+installing or changing settings:
+
+```
+python3 scripts/setup-apps.py --remote myvm --check
+```
 
 ### File dialogs and D-Bus
 
@@ -273,7 +347,9 @@ saypipe [--] <host> [<command...>]   run a command on a host
 <host-link> [<command...>]           the same, through a link
 
 Hosts:
-  --host-add [--force] <host>...     enable hosts after checking for waypipe
+  --host-add [--force|--no-apps] <host>...
+                                     enable hosts and provision recommended apps
+  --setup-apps <host>...              install or refresh remote app profiles
   --host-remove <host>...            remove hosts with their options, aliases, links
   --list [<list>]                    enabled hosts with their options, or one list:
                                      hosts gpu audio share aliases links defaults
@@ -301,7 +377,7 @@ Management commands report per host, print errors as `saypipe: ...` on
 stderr, and exit 1 when something couldn't be done (2 for wrong arguments).
 
 Environment: `SAYPIPE_OPTS` (waypipe options for every host),
-`SAYPIPE_BIN_DIR` (links), `SAYPIPE_SHARE_PERSIST` (shared connection
+`SAYPIPE_BIN_DIR` (links), `SAYPIPE_APP_PROFILES` (profile directory), `SAYPIPE_SHARE_PERSIST` (shared connection
 lifetime, default `10m`), `SAYPIPE_WAIT` (seconds to watch a launch for
 failure, default `2`), `SAYPIPE_FOREGROUND`, `SAYPIPE_STARTUP_WINDOW`,
 `SAYPIPE_LOG_BYTES` and `SAYPIPE_PROBE_TIMEOUT` (see Troubleshooting).

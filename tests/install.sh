@@ -18,9 +18,12 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" "$TEST_ROOT/tools" "$TEST_ROOT/sou
 chmod 700 "$XDG_RUNTIME_DIR"
 cp "$ROOT/install.sh" "$ROOT/saypipe" "$TEST_ROOT/source/"
 cp -R "$ROOT/completions" "$TEST_ROOT/source/"
+mkdir -p "$TEST_ROOT/source/scripts"
+cp "$ROOT/scripts/setup-apps.py" "$TEST_ROOT/source/scripts/"
+cp -R "$ROOT/scripts/app-profiles" "$TEST_ROOT/source/scripts/"
 
 # A closed PATH prevents discovery of a real package or privilege command.
-for command in sh dirname sed readlink realpath grep cut uname mkdir ln cp chmod mv rm cat sort env; do
+for command in sh dirname sed readlink realpath grep cut uname mkdir ln cp chmod mv rm cat sort env python3; do
     executable=$(command -v "$command")
     ln -s "$executable" "$TEST_ROOT/tools/$command"
 done
@@ -123,8 +126,11 @@ run --user --uninstall --purge
 run
 [[ -f $PREFIX/bin/saypipe && ! -L $PREFIX/bin/saypipe ]] || fail 'system launcher was not copied'
 [[ -f $PREFIX/share/fish/vendor_completions.d/saypipe.fish ]] || fail 'custom PREFIX lost fish completion'
+[[ -f $PREFIX/share/saypipe/setup-apps.py ]] || fail 'system app helper missing'
+[[ -f $PREFIX/share/saypipe/app-profiles/loupe.json ]] || fail 'system app profile missing'
 run --uninstall
 [[ ! -e $PREFIX/bin/saypipe ]] || fail 'copied uninstall left launcher'
+[[ ! -e $PREFIX/share/saypipe/setup-apps.py ]] || fail 'copied uninstall left app helper'
 
 mkdir -p "$SAYPIPE_BIN_DIR"
 printf 'unrelated\n' > "$SAYPIPE_BIN_DIR/saypipe"

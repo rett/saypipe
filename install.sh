@@ -126,6 +126,8 @@ pkg_name() {
     case $1:$2 in
         apt-get:ssh|apk:ssh)              echo openssh-client ;;
         dnf:ssh|yum:ssh|zypper:ssh)       echo openssh-clients ;;
+        pacman:python3)                   echo python ;;
+        emerge:python3)                   echo dev-lang/python ;;
         pacman:ssh|xbps-install:ssh)      echo openssh ;;
         emerge:ssh)                       echo net-misc/openssh ;;
         pkg:ssh)                          echo - ;;
@@ -139,9 +141,10 @@ install_packages() {
     needs=''
     have bash    || needs="$needs bash"
     have ssh     || needs="$needs ssh"
+    have python3 || needs="$needs python3"
     have waypipe || needs="$needs waypipe"
     if [ -z "$needs" ]; then
-        log "bash, ssh and waypipe are already installed"
+        log "bash, ssh, Python 3 and waypipe are already installed"
         return
     fi
     pm=$(detect_pm)
@@ -262,11 +265,44 @@ $destinations
 EOF
 }
 
+# Shared app setup files accompany copied system installations. User installs
+# resolve the main script back to this checkout and use its scripts directory.
+is_app_support() {
+    [ -f "$1" ] && { grep -q '^# saypipe-app-setup:' "$1" || grep -q '"managed_by": "saypipe"' "$1"; }
+}
+install_app_support() {
+    [ -f "$SRC_DIR/scripts/setup-apps.py" ] || die "app setup helper is missing"
+    [ -f "$SRC_DIR/scripts/app-profiles/loupe.json" ] || die "Loupe profile is missing"
+    [ "$MODE" = system ] || return 0
+    support=${PREFIX:-/usr/local}/share/saypipe
+    for source_file in "$SRC_DIR/scripts/setup-apps.py" "$SRC_DIR"/scripts/app-profiles/*.json; do
+        [ -f "$source_file" ] || continue
+        relative=${source_file#"$SRC_DIR/scripts/"}
+        destination=$support/$relative
+        if { [ -e "$destination" ] || [ -L "$destination" ]; } && ! is_app_support "$destination"; then
+            die "$destination is not managed by saypipe"
+        fi
+        as_root mkdir -p "${destination%/*}"
+        install_copy "$source_file" "$destination" 0644
+    done
+}
+uninstall_app_support() {
+    [ "$MODE" = system ] || return 0
+    support=${PREFIX:-/usr/local}/share/saypipe
+    for file in "$support/setup-apps.py" "$support"/app-profiles/*.json; do
+        is_app_support "$file" || continue
+        as_root rm -f -- "$file" || die "failed to remove $file"
+    done
+}
+
 do_install() {
     [ -f "$SRC" ] || die "saypipe not found next to install.sh ($SRC_DIR)"
     install_packages
     check_bash
     have ssh || die "ssh is required but still not installed"
+    have python3 || die "Python 3 is required for app setup but still not installed"
+    python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || die "Python 3.8 or newer is required"
+    install_app_support
     have waypipe || warn "waypipe is not installed; saypipe needs it to launch apps"
 
     if [ "$MODE" = user ]; then
@@ -297,7 +333,7 @@ do_install() {
 
 Done. Next steps:
   saypipe <host> <command>          launch an app, e.g. saypipe myvm foot
-  saypipe --host-add <host>         enable a host (checks it has waypipe)
+  saypipe --host-add <host>         enable a host and provision recommended apps
   saypipe --probe --apply <host>    test what it supports and turn that on
   saypipe --link-add <host>         make <host> a command in ~/.local/bin
   saypipe --help                    everything else
@@ -338,6 +374,7 @@ do_uninstall() {
         log "saypipe is not installed at $DEST"
     fi
     uninstall_completions
+    uninstall_app_support
 
     cfg=${XDG_CONFIG_HOME:-$home/.config}/saypipe
     state=${XDG_STATE_HOME:-$home/.local/state}/saypipe

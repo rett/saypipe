@@ -26,7 +26,12 @@ _saypipe() {
     case ${words[1]} in
         --foreground|--verbose)
             [ "$cword" -eq 2 ] && kind=hosts ;;
-        --host-add|--gpu-add|--audio-add|--share-add|--link-add)
+        --host-add)
+            kind=hosts
+            [[ $have == *" --force "* ]] || extra=--force
+            [[ $have == *" --no-apps "* ]] || extra="$extra --no-apps" ;;
+        --setup-apps) kind=hosts ;;
+        --gpu-add|--audio-add|--share-add|--link-add)
             kind=hosts; [[ $have == *" --force "* ]] || extra=--force ;;
         --probe)
             kind=hosts; [[ $have == *" --apply "* ]] || extra=--apply ;;
