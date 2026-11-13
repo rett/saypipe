@@ -67,6 +67,8 @@ name=${name%.sh}
 host=
 [ "$name" != "$SELF" ] && host=$name
 
+APP_RESTORE=0
+NO_APPS=0             # --host-add can leave a minimal host unchanged.
 FORCE=0               # --force: enable hosts without checking for waypipe
 mgmt_rc=0             # exit status of management commands
 LINKS_MADE=0          # a link was created (for the PATH note)
@@ -444,8 +446,10 @@ command runs (see --default-set). A launch that fails right away is reported
 here; failures are also logged to $ERROR_LOG.
 
 Hosts:
-  --host-add [--force] <host>...   enable hosts, after checking they have
-                                   waypipe (--force skips the check)
+  --host-add [--force|--no-apps] <host>...
+                                   enable hosts and provision recommended apps
+  --setup-apps <host>...            install/refresh remote app profiles
+  --restore-apps <host>...          restore managed app settings (keep packages)
   --host-remove <host>...          remove hosts with all their options,
                                    aliases and links
   --list [<list>]                  enabled hosts with their options, or one
@@ -480,7 +484,7 @@ Settings:
   -h, --help                       this help
 
 Environment: SAYPIPE_OPTS (waypipe options for every host), SAYPIPE_BIN_DIR
-(links), SAYPIPE_SHARE_PERSIST (shared connection lifetime, default 10m),
+(links), SAYPIPE_APP_PROFILES (custom app profile directory), SAYPIPE_SHARE_PERSIST (shared connection lifetime, default 10m),
 SAYPIPE_WAIT (startup watch, default 2 seconds), SAYPIPE_FOREGROUND=1,
 SAYPIPE_STARTUP_WINDOW (exit-1 startup classification, default 5 seconds),
 SAYPIPE_LOG_BYTES (session output cap, default 65536 bytes),
@@ -739,18 +743,48 @@ ensure_enabled() {
     fi
 }
 
-# host_add <host>...: enable hosts.
+# app_setup <host>: send the installed app profiles and helper over SSH.
+app_setup() {
+    local h=$1 script_dir helper opt args=()
+    command -v python3 >/dev/null 2>&1 || {
+        die_soft "Python 3 is required for app setup; rerun install.sh or use --no-apps"; return 1;
+    }
+    script_dir=$(dirname -- "$(resolve "$0")") || return 1
+    helper=$script_dir/scripts/setup-apps.py
+    [ -f "$helper" ] || helper=$script_dir/../share/saypipe/setup-apps.py
+    [ -f "$helper" ] || { die_soft "app setup files are missing; rerun install.sh"; return 1; }
+    share_opts "$h" || return 1
+    [ "$APP_RESTORE" = 0 ] || args+=(--restore)
+    for opt in "${SHARE_SSH[@]}"; do args+=("--ssh-arg=$opt"); done
+    if [ -n "${SAYPIPE_APP_PROFILES:-}" ]; then args+=(--profiles-dir "$SAYPIPE_APP_PROFILES"); fi
+    python3 "$helper" --remote "$h" "${args[@]}" || {
+        die_soft "$h: app configuration failed; see the error above"; return 1;
+    }
+}
+
+setup_apps() {
+    local h
+    for h; do
+        check_host "$h" || continue
+        h=$(real_host "$h")
+        app_setup "$h" || mgmt_rc=1
+    done
+}
+
+# Explicit registration also provisions recommended remote desktop applications.
+# --force remains an offline operation; ordinary launches never install packages.
 host_add() {
     local h
     for h; do
         check_host "$h" || continue
         h=$(real_host "$h")
         if is_enabled "$h"; then
-            host_listed host "$h" || list_append host "$h"     # record it
+            host_listed host "$h" || list_append host "$h" || { mgmt_rc=1; continue; }
             echo "$h: already enabled"
         else
-            ensure_enabled "$h"
+            ensure_enabled "$h" || { mgmt_rc=1; continue; }
         fi
+        if [ "$NO_APPS" = 0 ] && [ "$FORCE" = 0 ]; then app_setup "$h" || mgmt_rc=1; fi
     done
 }
 
@@ -1086,7 +1120,7 @@ complete_list() {
         links)    while IFS= read -r n; do alias_target "$n" >/dev/null || printf '%s\n' "$n"; done < <(link_names) ;;
         lists)    printf '%s\n' hosts gpu audio share aliases links defaults ;;
         options)
-            printf '%s\n' --host-add --host-remove --list --probe --gpu-add --gpu-remove \
+            printf '%s\n' --host-add --host-remove --setup-apps --restore-apps --list --probe --gpu-add --gpu-remove \
                 --audio-add --audio-remove --share-add --share-remove --share-exit \
                 --default-set --default-remove --alias-add --alias-remove --link-add \
                 --link-remove --completion-hosts --foreground --verbose --doctor --version --help ;;
@@ -1414,7 +1448,12 @@ if [ -z "$host" ] && [ $# -gt 0 ] && [[ $1 == -* ]] && [ "$1" != -- ]; then
         -h|--help)
             [ $# -eq 0 ] || usage_error "$op takes no arguments"
             usage; exit 0 ;;
+        --setup-apps|--restore-apps)
+            [ "$op" != --restore-apps ] || APP_RESTORE=1
+            need_hosts "$op"
+            setup_apps "${ARGS[@]}" ;;
         --host-add|--gpu-add|--audio-add|--share-add|--link-add)
+            if [ "$op" = --host-add ]; then take_flag --no-apps && NO_APPS=1; fi
             take_flag --force && FORCE=1
             need_hosts "$op"
             case $op in

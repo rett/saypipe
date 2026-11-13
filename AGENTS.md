@@ -4,7 +4,7 @@ Instructions for coding agents and contributors. README.md describes the project
 
 ## Development environment
 
-- Prerequisites are git, make, POSIX sh and Bash 4.4 or newer. Install missing tools with the system package manager.
+- Prerequisites are git, make, POSIX sh, Bash 4.4 or newer and Python 3.8 or newer. Install missing tools with the system package manager.
 - Run `make bootstrap` to check that development tools are available. Preview it with `make -n bootstrap`. These checks need no downloaded dependencies.
 - Run `make doctor` before checks and after pulling. It exits nonzero if a required tool is missing.
 - Run `make test` at the completed-feature checkpoint. It checks shell syntax, including zsh and fish completions when those shells are installed. It also runs isolated launch, configuration, probe, audio-forwarding, diagnostics, installer and build-helper regression checks. Remote-host behavior needs separate validation.

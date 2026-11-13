@@ -38,7 +38,9 @@ complete -c saypipe -f
 
 # First argument: a host or an option.
 complete -c saypipe -n __saypipe_first -k -a '(__saypipe_list hosts)' -d host
-complete -c saypipe -n __saypipe_first -l host-add -d 'enable hosts (checks for waypipe)'
+complete -c saypipe -n __saypipe_first -l host-add -d 'enable hosts and provision apps'
+complete -c saypipe -n __saypipe_first -l restore-apps -d 'restore managed app settings'
+complete -c saypipe -n __saypipe_first -l setup-apps -d 'install or refresh app profiles'
 complete -c saypipe -n __saypipe_first -l host-remove -d 'remove hosts with their options'
 complete -c saypipe -n __saypipe_first -l list -d 'enabled hosts with their options, or one list'
 complete -c saypipe -n __saypipe_first -l probe -d 'test what hosts support'
@@ -64,7 +66,7 @@ complete -c saypipe -n '__saypipe_args --foreground 0; or __saypipe_args --verbo
 complete -c saypipe -n __saypipe_first -s h -l help -d 'show usage'
 
 # Arguments of the options.
-complete -c saypipe -n '__saypipe_after --host-add --gpu-add --audio-add --share-add --link-add --probe' -k -a '(__saypipe_list hosts)' -d host
+complete -c saypipe -n '__saypipe_after --host-add --setup-apps --restore-apps --gpu-add --audio-add --share-add --link-add --probe' -k -a '(__saypipe_list hosts)' -d host
 complete -c saypipe -n '__saypipe_after --host-add --gpu-add --audio-add --share-add --link-add --alias-add; and __saypipe_without --force' -l force -d 'skip the waypipe check'
 complete -c saypipe -n '__saypipe_after --probe; and __saypipe_without --apply' -l apply -d 'enable supported features'
 complete -c saypipe -n '__saypipe_after --host-remove' -a '(__saypipe_list enabled-hosts)' -d 'enabled host'
@@ -81,3 +83,5 @@ complete -c saypipe -n '__saypipe_after --default-remove; and __saypipe_without 
 complete -c saypipe -n '__saypipe_args --default-remove 0' -l global -d 'the global default'
 complete -c saypipe -n '__saypipe_args --list 0' -a '(__saypipe_list lists)' -d list
 complete -c saypipe -n '__saypipe_args --completion-hosts 0' -a 'all enabled'
+
+complete -c saypipe -n '__saypipe_after --host-add; and __saypipe_without --no-apps' -l no-apps -d 'skip remote app provisioning'

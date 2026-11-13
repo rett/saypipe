@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "managed_by": "saypipe",
+  "id": "loupe",
+  "description": "Image viewer with its own controls, direct activation and faster remote rendering",
+  "default": true,
+  "desktop_id": "org.gnome.Loupe.desktop",
+  "packages": {
+    "apt-get": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ],
+    "pacman": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ],
+    "dnf": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ],
+    "yum": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ],
+    "zypper": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ],
+    "apk": [
+      "loupe",
+      "xdg-utils",
+      "desktop-file-utils"
+    ]
+  },
+  "environment": {
+    "GSK_RENDERER": "cairo"
+  },
+  "direct_launch": true,
+  "default_mime_types": true
+}

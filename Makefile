@@ -9,6 +9,8 @@ doctor:
 	@command -v bash >/dev/null || { echo "missing: bash 4.4 or newer"; exit 1; }
 	@bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))' || { echo "missing: bash 4.4 or newer"; exit 1; }
 	@command -v sh >/dev/null || { echo "missing: POSIX sh"; exit 1; }
+	@command -v python3 >/dev/null || { echo "missing: python3"; exit 1; }
+	@python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { echo "missing: Python 3.8 or newer"; exit 1; }
 	@echo "ok: git, bash 4.4 or newer, POSIX sh, make"
 
 test: doctor
@@ -24,6 +26,7 @@ test: doctor
 	bash tests/diagnostics.sh
 	bash tests/audio-forward.sh
 	bash tests/install.sh
+	python3 tests/app-profiles.py
 	@if [ "$$(uname -s)" = Linux ]; then bash tests/build-helper.sh; else echo "skip: apt-only build helper checks"; fi
 	@if command -v zsh >/dev/null; then zsh -n completions/_saypipe; else echo "skip: zsh completion syntax (zsh unavailable)"; fi
 	@if command -v fish >/dev/null; then fish -n completions/saypipe.fish; else echo "skip: fish completion syntax (fish unavailable)"; fi
