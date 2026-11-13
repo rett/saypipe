@@ -207,8 +207,10 @@ desktop IDs and MIME types use positive token grammars on both ends.
 the MIME types declared by that desktop file. Initial explicit setup makes the
 profile app their default, even when another viewer was previously selected;
 the previous associations are saved. This is the requested default-app setup.
-Two selected profiles claiming the same MIME type are rejected before
-preferences change. For apps that should keep their existing associations,
+Claims on the same MIME type or desktop launcher are rejected across selected
+profiles and existing active records, including profiles no longer in the
+current directory. Restore the previous owner before transferring ownership.
+Conflicts are detected before preferences change. For apps that should keep their existing associations,
 set it to false. Only profiles with `default: true` are
 automatically applied. A profile ID stays bound to its desktop ID; restore it
 before reusing that ID for a different application. Bundled profiles include
@@ -222,7 +224,9 @@ selected desktop ID. Reapplying a profile refreshes an unchanged managed
 launcher from the current package desktop file. Later launcher edits or
 intentional changes to managed MIME defaults are preserved and
 reported as conflicts. Original settings and last-written launcher hashes are
-kept in the journal before changes. Interrupted setup resumes on the next run
+kept in the journal before changes. Each MIME write has a durable intent and
+completion record; refreshes record actual writes and retain intervening
+association edits rather than claiming them as tool changes. Interrupted setup resumes on the next run
 under a kernel-released file lock; the state filesystem must support `flock`.
 A pending run accepts only original or intended MIME defaults, preserving other
 choices as conflicts. Missing/corrupt state with a differing override requires

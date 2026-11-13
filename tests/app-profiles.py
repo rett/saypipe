@@ -119,6 +119,18 @@ else:sys.exit(99)
     run(success=False)
     assert not (base / 'data/applications/different.desktop').exists()
     (profiles / 'example.json').write_text(json.dumps(profile))
+    # A refresh does not claim user edits in Added/Removed Associations.
+    associations = configparser.ConfigParser(interpolation=None)
+    associations.optionxform = str
+    associations.read(defaults)
+    associations['Added Associations']['image/png'] = 'example.desktop;user-extra.desktop;associated.desktop;'
+    with defaults.open('w') as out:
+        associations.write(out, space_around_delimiters=False)
+    run()
+    run('--restore', '--profile', 'example')
+    associations.read(defaults)
+    assert 'user-extra.desktop;' in associations['Added Associations']['image/png']
+    run()
     # A package update refreshes the override, while manual user edits are refused.
     (desktop_dir / 'example.desktop').write_text(source.replace('Name=Example', 'Name=Updated'))
     run()
@@ -174,6 +186,21 @@ else:sys.exit(99)
     assert not target.exists()
     assert read_defaults()['image/png'] == 'old.desktop'
     run()
+    # Active ownership survives deselection or removal of a profile definition.
+    second['default_mime_types'] = True
+    (profiles / 'second.json').write_text(json.dumps(second))
+    (profiles / 'example.json').unlink()
+    before = target.read_bytes()
+    run('--profile', 'second', success=False)
+    assert target.read_bytes() == before
+    (profiles / 'example.json').write_text(json.dumps(profile))
+    second['default_mime_types'] = False
+    (profiles / 'second.json').write_text(json.dumps(second))
+    separate = base / 'separate-profiles'
+    separate.mkdir()
+    (separate / 'other.json').write_text(json.dumps(dict(profile, id='other', default_mime_types=False)))
+    run('--profiles-dir', str(separate), success=False)
+    assert target.read_bytes() == before
     # Public saypipe registration provisions the host, while offline/minimal
     # registration and ordinary launches retain their original transport behavior.
     executable('waypipe', '#!/bin/sh\necho "waypipe 0.11.3"\n')
@@ -197,6 +224,27 @@ else:sys.exit(99)
     with (base / 'concurrent.log').open('w') as log:
         processes = [subprocess.Popen(commands, env=env, stdout=log, stderr=log) for _ in range(2)]
         assert all(p.wait(timeout=30) == 0 for p in processes)
+    # Recover a crash after the backend changed one MIME type but before its
+    # completion was journaled, then verify the recovered write can be undone.
+    record = json.loads(state_file.read_text())
+    desired_launcher = target.read_bytes()
+    run('--restore', '--profile', 'example')
+    pending = dict(record)
+    pending.pop('sha256', None)
+    pending.pop('written_associations', None)
+    pending['pending_sha256'] = record['sha256']
+    pending['pending_mime'] = 'image/png'
+    pending['pending_before'] = {filename: {section: {'image/png': values.get('image/png')}
+                                           for section, values in sections.items()}
+                                  for filename, sections in record['previous_associations'].items()}
+    pending['previous_desktop'] = None
+    state_file.write_text(json.dumps(pending))
+    target.write_bytes(desired_launcher)
+    subprocess.run([str(tools / 'xdg-mime'), 'default', 'example.desktop', 'image/png'], env=env, check=True)
+    run()
+    run('--restore', '--profile', 'example')
+    assert read_defaults()['image/png'] == 'old.desktop'
+    run()
     # Removed profile definitions can still restore their recorded settings.
     (profiles / 'example.json').unlink()
     run('--restore', '--profile', 'example')

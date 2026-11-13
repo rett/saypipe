@@ -313,14 +313,65 @@ def prepare_profile(profile, check):
     return render_desktop(source.read_text(), profile)
 
 
+def active_owners():
+    state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'saypipe/apps'
+    mimes, desktops = {}, {}
+    for path in sorted(state.glob('*.json')):
+        record = json.loads(path.read_text())
+        if not isinstance(record, dict) or not isinstance(record.get('desktop_id'), str):
+            raise ValueError('invalid app ownership record: ' + str(path))
+        desktop = record['desktop_id']
+        if desktop in desktops and desktops[desktop] != path.stem:
+            raise ValueError('conflicting recorded launcher owners: ' + desktop)
+        desktops[desktop] = path.stem
+        for mime in record.get('managed_mime_types', record.get('previous_defaults', {})):
+            if mime in mimes and mimes[mime] != path.stem:
+                raise ValueError('conflicting recorded MIME owners; restore the most recently applied profile first')
+            mimes[mime] = path.stem
+    return mimes, desktops
+
+
+def record_association_writes(record, before, after, recovering=False):
+    changed = {}
+    baseline = record.setdefault('restore_baseline', json.loads(json.dumps(record['previous_associations'])))
+    desktop_id = record['desktop_id']
+    for filename, sections in after.items():
+        for section, values in sections.items():
+            for mime, value in values.items():
+                old = before.get(filename, {}).get(section, {}).get(mime)
+                if value == old:
+                    continue
+                if recovering:
+                    old_tokens = {v for v in (old or '').split(';') if v}
+                    tokens = {v for v in (value or '').split(';') if v}
+                    if section == 'Default Applications':
+                        expected = {desktop_id}
+                    elif section == 'Added Associations':
+                        expected = old_tokens | {desktop_id}
+                    else:
+                        expected = old_tokens - {desktop_id}
+                    if tokens != expected:
+                        continue  # An intervening edit does not become our property.
+                prior = record.get('written_associations', {}).get(filename, {}).get(section, {}).get(mime)
+                if old != prior or mime not in baseline.get(filename, {}).get(section, {}):
+                    baseline.setdefault(filename, {}).setdefault(section, {})[mime] = old
+                record.setdefault('written_associations', {}).setdefault(filename, {}).setdefault(section, {})[mime] = value
+                changed.setdefault(filename, {}).setdefault(section, {})[mime] = value
+    return changed
+
+
 def prepare_profiles(profiles, check):
     plans = []
-    owners = {}
+    owners, desktop_owners = active_owners()
     for profile in profiles:
+        other = desktop_owners.get(profile['desktop_id'])
+        if other is not None and other != profile['id']:
+            raise ValueError('desktop launcher belongs to active profile ' + other)
+        desktop_owners[profile['desktop_id']] = profile['id']
         plan = prepare_profile(profile, check)
         if plan:
             for mime in plan[1]:
-                if mime in owners:
+                if mime in owners and owners[mime] != profile['id']:
                     raise ValueError('conflicting MIME profiles for {}: {} and {}'.format(mime, owners[mime], profile['id']))
                 owners[mime] = profile['id']
         plans.append((profile, plan))
@@ -362,6 +413,12 @@ def apply_profile(profile, check, plan):
                 raise ValueError('custom MIME default preserved during recovery: ' + mime)
     if record is None and previous is not None and previous != desired:
         print('BACKUP existing user launcher: ' + str(target), flush=True)
+    if record and record.get('pending_mime'):
+        pending = record['pending_mime']
+        record_association_writes(record, record['pending_before'], association_snapshot([pending]), recovering=True)
+        record.pop('pending_mime', None)
+        record.pop('pending_before', None)
+        atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     before_associations = association_snapshot(mimes)
     written_associations = {}
     if record is None:
@@ -385,12 +442,19 @@ def apply_profile(profile, check, plan):
         atomic_write(target, desired, previous_mode)
         for mime, old in current_defaults.items():
             if old != profile['desktop_id']:
+                record['pending_mime'] = mime
+                record['pending_before'] = association_snapshot([mime])
+                atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
                 try:
                     command(['xdg-mime', 'default', profile['desktop_id'], mime])
                 finally:
-                    for filename, sections in association_snapshot([mime]).items():
+                    changes = record_association_writes(record, record['pending_before'], association_snapshot([mime]))
+                    for filename, sections in changes.items():
                         for section, values in sections.items():
                             written_associations.setdefault(filename, {}).setdefault(section, {}).update(values)
+                    record.pop('pending_mime', None)
+                    record.pop('pending_before', None)
+                    atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
         if any(mime_default(m) != profile['desktop_id'] for m in mimes):
             raise ValueError('image default verification failed')
         if shutil.which('update-desktop-database'):
@@ -407,9 +471,6 @@ def apply_profile(profile, check, plan):
             archive_record(record_path, 'rolled-back')
         raise
     record['sha256'] = digest(desired)
-    for filename, sections in association_snapshot(mimes).items():
-        for section, values in sections.items():
-            record.setdefault('written_associations', {}).setdefault(filename, {}).setdefault(section, {}).update(values)
     record.pop('pending_sha256', None)
     atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     print('READY ' + profile['id'])
@@ -432,6 +493,12 @@ def restore_profile(state, name):
     record = json.loads(record_path.read_text())
     if record.get('pending_sha256'):
         raise ValueError('finish interrupted setup before restoring ' + name)
+    for other_path in state.glob('*.json'):
+        if other_path == record_path:
+            continue
+        other = json.loads(other_path.read_text())
+        if record['desktop_id'] in other.get('previous_defaults', {}).values():
+            raise ValueError('restore dependent profile ' + other_path.stem + ' before ' + name)
     desktop_id = record['desktop_id']
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*\.desktop', desktop_id):
         raise ValueError('invalid recorded desktop id')
@@ -448,7 +515,7 @@ def restore_profile(state, name):
         raise ValueError('older setup record lacks association backups; restore from its previous_defaults manually')
     record['restoring'] = True
     atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
-    restore_associations(record['previous_associations'], record.get('written_associations', {}))
+    restore_associations(record.get('restore_baseline', record['previous_associations']), record.get('written_associations', {}))
     if original is None:
         target.unlink(missing_ok=True)
     else:
