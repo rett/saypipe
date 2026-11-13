@@ -405,6 +405,8 @@ def apply_profile(profile, check, plan):
         raise ValueError('invalid state or changed desktop id; restore the old profile before reusing its id')
     if record and record.get('restoring'):
         raise ValueError('finish interrupted restoration before reapplying ' + profile['id'])
+    if record and previous is None and not record.get('pending_sha256'):
+        raise ValueError('missing desktop override preserved: ' + str(target))
     if record and previous is not None and previous != desired:
         accepted = {record.get('sha256'), record.get('pending_sha256')}
         if record.get('pending_sha256') and not record.get('sha256') and record.get('previous_desktop') is not None:
@@ -571,6 +573,9 @@ def main():
     if not args.restore and set(args.profile) - names:
         parser.error('unknown profile: ' + ', '.join(sorted(set(args.profile) - names)))
     profiles = [p for p in profiles if p['id'] in args.profile] if args.profile else [p for p in profiles if p.get('default')]
+    if not args.restore and not profiles:
+        print('No app profiles selected')
+        return 0
     if args.remote:
         if args.remote.startswith('-') or any(c.isspace() for c in args.remote):
             parser.error('invalid SSH host')

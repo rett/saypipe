@@ -147,6 +147,12 @@ else:sys.exit(99)
     run(success=False)
     assert '# user edit' in target.read_text()
     target.write_text(target.read_text().replace('\n# user edit\n', ''))
+    # Deletion of a completed managed override is also a user edit.
+    managed_launcher = target.read_bytes()
+    target.unlink()
+    run(success=False)
+    assert not target.exists()
+    target.write_bytes(managed_launcher)
     # An intentional new image default survives refresh attempts.
     write_defaults({'image/png': 'user.desktop', 'image/jpeg': 'example.desktop'})
     run(success=False)
@@ -155,6 +161,10 @@ else:sys.exit(99)
     # SSH bundles carry custom profiles and honor explicit non-default selection.
     profile['default'] = False
     (profiles / 'example.json').write_text(json.dumps(profile))
+    before_selection = state_file.read_bytes()
+    run('--remote', 'fixture')
+    run('--remote', 'fixture', '--check')
+    assert state_file.read_bytes() == before_selection
     run('--remote', 'fixture', '--profile', 'example')
     run('--remote', 'fixture', '--profile', 'example', '--check')
     # Failed MIME changes restore the prior launcher and changed associations.
