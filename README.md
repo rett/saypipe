@@ -210,20 +210,23 @@ the previous associations are saved. This is the requested default-app setup.
 Two selected profiles claiming the same MIME type are rejected before
 preferences change. For apps that should keep their existing associations,
 set it to false. Only profiles with `default: true` are
-automatically applied. Additional profiles need their own functional and
+automatically applied. A profile ID stays bound to its desktop ID; restore it
+before reusing that ID for a different application. Bundled profiles include
+`"managed_by": "saypipe"` so the installer can identify its resource files. Additional profiles need their own functional and
 performance validation; the Loupe measurements do not establish a benefit
 for every GTK application.
 
 Prior launcher contents and MIME defaults are saved under
-`~/.local/state/saypipe/apps/` on the target host. Reapplying a profile refreshes
-an unchanged managed launcher from the current package desktop file. Edited
-launchers or intentional changes to managed MIME defaults are preserved and
+`~/.local/state/saypipe/apps/` on the target host. Initial setup backs up and replaces any existing regular launcher for the
+selected desktop ID. Reapplying a profile refreshes an unchanged managed
+launcher from the current package desktop file. Later launcher edits or
+intentional changes to managed MIME defaults are preserved and
 reported as conflicts. Original settings and last-written launcher hashes are
 kept in the journal before changes. Interrupted setup resumes on the next run
 under a kernel-released file lock; the state filesystem must support `flock`.
 A pending run accepts only original or intended MIME defaults, preserving other
 choices as conflicts. Missing/corrupt state with a differing override requires
-manual inspection. Removed profile definitions leave their settings in place;
+manual inspection. Symlinked launcher overrides are refused. Removed profile definitions leave their settings in place;
 `--restore-apps` can restore those recorded profiles. A removed package desktop
 file triggers dependency installation when supported, or a clear failure.
 Failures return nonzero; registration is retained so

@@ -344,9 +344,11 @@ def apply_profile(profile, check, plan):
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     record_path = state / (profile['id'] + '.json')
     record = json.loads(record_path.read_text()) if record_path.exists() else None
+    if record is not None and (not isinstance(record, dict) or record.get('desktop_id') != profile['desktop_id']):
+        raise ValueError('invalid state or changed desktop id; restore the old profile before reusing its id')
     if record and record.get('restoring'):
         raise ValueError('finish interrupted restoration before reapplying ' + profile['id'])
-    if previous is not None and previous != desired:
+    if record and previous is not None and previous != desired:
         accepted = {record.get('sha256'), record.get('pending_sha256')} if record else set()
         if digest(previous) not in accepted:
             raise ValueError('custom desktop override preserved: ' + str(target))
@@ -358,6 +360,8 @@ def apply_profile(profile, check, plan):
         for mime, current in current_defaults.items():
             if current not in (profile['desktop_id'], record['previous_defaults'].get(mime)):
                 raise ValueError('custom MIME default preserved during recovery: ' + mime)
+    if record is None and previous is not None and previous != desired:
+        print('BACKUP existing user launcher: ' + str(target), flush=True)
     before_associations = association_snapshot(mimes)
     written_associations = {}
     if record is None:
@@ -397,7 +401,10 @@ def apply_profile(profile, check, plan):
         else:
             atomic_write(target, previous, previous_mode)
         restore_associations(before_associations, written_associations)
-        atomic_write(record_path, (json.dumps(rollback_record, indent=2) + '\n').encode())
+        if rollback_record.get('sha256'):
+            atomic_write(record_path, (json.dumps(rollback_record, indent=2) + '\n').encode())
+        else:
+            archive_record(record_path, 'rolled-back')
         raise
     record['sha256'] = digest(desired)
     for filename, sections in association_snapshot(mimes).items():
@@ -409,10 +416,19 @@ def apply_profile(profile, check, plan):
     return True
 
 
+def archive_record(path, kind):
+    fd, archive = tempfile.mkstemp(prefix=path.stem + '.' + kind + '-', dir=str(path.parent))
+    os.close(fd)
+    os.replace(path, archive)
+
+
 def restore_profile(state, name):
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
         raise ValueError('invalid profile id')
     record_path = state / (name + '.json')
+    if not record_path.exists() and not record_path.is_symlink():
+        print('No managed profile: ' + name)
+        return
     record = json.loads(record_path.read_text())
     if record.get('pending_sha256'):
         raise ValueError('finish interrupted setup before restoring ' + name)
@@ -439,9 +455,7 @@ def restore_profile(state, name):
         atomic_write(target, original, record.get('previous_mode', 0o644))
     if shutil.which('update-desktop-database'):
         command(['update-desktop-database', str(target.parent)])
-    fd, archive = tempfile.mkstemp(prefix=name + '.restored-', dir=str(state))
-    os.close(fd)
-    os.replace(record_path, archive)
+    archive_record(record_path, 'restored')
     print('RESTORED ' + name + ' (packages retained)')
 
 

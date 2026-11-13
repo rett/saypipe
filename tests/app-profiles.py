@@ -89,6 +89,17 @@ else:sys.exit(99)
     target = base / 'data/applications/example.desktop'
     run('--check', success=False)
     assert not (base / 'state/saypipe').exists(), 'check mutated state'
+    # First-time setup backs up an existing regular launcher, including its mode.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    original_launcher = b'[Desktop Entry]\nType=Application\nName=Custom\nExec=app-viewer --custom %U\n'
+    target.write_bytes(original_launcher)
+    target.chmod(0o600)
+    run()
+    run('--restore', '--profile', 'example')
+    assert target.read_bytes() == original_launcher
+    assert target.stat().st_mode & 0o777 == 0o600
+    run('--restore', '--profile', 'example')  # Retried completed restore is a no-op.
+    target.unlink()
     run()
     content = target.read_text()
     assert 'Exec=/usr/bin/env GSK_RENDERER=cairo ' + str(tools / 'app-viewer') + ' %U' in content
@@ -101,6 +112,13 @@ else:sys.exit(99)
     assert state['previous_defaults']['image/png'] == 'old.desktop'
     run()
     assert json.loads(state_file.read_text()) == state, 'rerun lost original backup'
+    # A profile id remains bound to its recorded desktop launcher.
+    changed_identity = dict(profile, desktop_id='different.desktop', default_mime_types=False)
+    (desktop_dir / 'different.desktop').write_text(source)
+    (profiles / 'example.json').write_text(json.dumps(changed_identity))
+    run(success=False)
+    assert not (base / 'data/applications/different.desktop').exists()
+    (profiles / 'example.json').write_text(json.dumps(profile))
     # A package update refreshes the override, while manual user edits are refused.
     (desktop_dir / 'example.desktop').write_text(source.replace('Name=Example', 'Name=Updated'))
     run()
@@ -134,6 +152,9 @@ else:sys.exit(99)
     associations.read(defaults)
     assert associations['Added Associations']['image/png'] == 'associated.desktop;'
     assert associations['Added Associations']['image/jpeg'] == 'associated.desktop;'
+    assert not state_file.exists(), 'rolled-back first setup left an active owner record'
+    run('--restore')
+    run('--restore', '--profile', 'example')
     run()
     # Conflicting MIME ownership is detected before either desktop override changes.
     second = dict(profile, id='second', desktop_id='second.desktop')
