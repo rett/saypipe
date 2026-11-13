@@ -76,7 +76,9 @@ def validate(profile):
         if not isinstance(names, list) or not names:
             raise ValueError('package list must be nonempty')
         for name in names:
-            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.:-]*', name):
+            pattern = r'[a-z0-9][a-z0-9+.-]*' if manager == 'apt-get' else r'[A-Za-z0-9][A-Za-z0-9+_.-]*'
+            if (not isinstance(name, str) or not re.fullmatch(pattern, name)
+                    or (manager == 'apt-get' and name.endswith(('-', '+')))):
                 raise ValueError('invalid package name')
     environment = profile.get('environment', {})
     if not isinstance(environment, dict):
@@ -129,9 +131,9 @@ def package_event(event):
 
 
 def install_packages(manager, names):
-    switches = {'apt-get': ['install', '-y'], 'dnf': ['install', '-y'],
-                'yum': ['install', '-y'], 'pacman': ['-S', '--needed', '--noconfirm'],
-                'zypper': ['--non-interactive', 'install'], 'apk': ['add'], 'pkg': ['install', '-y']}
+    switches = {'apt-get': ['install', '-y', '--no-remove'], 'dnf': ['install', '-y', '--setopt=obsoletes=0'],
+                'yum': ['install', '-y', '--setopt=obsoletes=0'], 'pacman': ['-S', '--needed', '--noconfirm'],
+                'zypper': ['--non-interactive', 'install', '--no-force-resolution'], 'apk': ['add'], 'pkg': ['install', '-y', '-U']}
     prefix = []
     if os.geteuid() != 0:
         if shutil.which('sudo'):
@@ -142,7 +144,7 @@ def install_packages(manager, names):
             raise ValueError('install packages as administrator first: ' + ' '.join(names))
     missing = [name for name in names if not package_installed(manager, name)]
     package_event({'phase': 'planned', 'manager': manager, 'requested': names, 'missing': missing})
-    result = subprocess.run(prefix + [manager] + switches[manager] + names)
+    result = subprocess.run(prefix + [manager] + switches[manager] + ['--'] + names)
     added = [name for name in missing if package_installed(manager, name)]
     package_event({'phase': 'finished', 'manager': manager, 'requested': names,
                    'newly_installed': added, 'exit': result.returncode})
@@ -342,6 +344,8 @@ def apply_profile(profile, check, plan):
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     record_path = state / (profile['id'] + '.json')
     record = json.loads(record_path.read_text()) if record_path.exists() else None
+    if record and record.get('restoring'):
+        raise ValueError('finish interrupted restoration before reapplying ' + profile['id'])
     if previous is not None and previous != desired:
         accepted = {record.get('sha256'), record.get('pending_sha256')} if record else set()
         if digest(previous) not in accepted:
@@ -416,16 +420,23 @@ def restore_profile(state, name):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*\.desktop', desktop_id):
         raise ValueError('invalid recorded desktop id')
     target = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'applications' / desktop_id
-    if target.is_symlink() or not target.is_file() or digest(target.read_bytes()) != record.get('sha256'):
+    if target.is_symlink():
+        raise ValueError('desktop symlink preserved: ' + str(target))
+    current = target.read_bytes() if target.exists() else None
+    original = base64.b64decode(record['previous_desktop']) if record['previous_desktop'] is not None else None
+    managed = current is not None and digest(current) == record.get('sha256')
+    restored = record.get('restoring') and current == original
+    if not managed and not restored:
         raise ValueError('custom or missing desktop launcher preserved: ' + str(target))
     if 'previous_associations' not in record:
         raise ValueError('older setup record lacks association backups; restore from its previous_defaults manually')
+    record['restoring'] = True
+    atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     restore_associations(record['previous_associations'], record.get('written_associations', {}))
-    original = record['previous_desktop']
     if original is None:
-        target.unlink()
+        target.unlink(missing_ok=True)
     else:
-        atomic_write(target, base64.b64decode(original), record.get('previous_mode', 0o644))
+        atomic_write(target, original, record.get('previous_mode', 0o644))
     if shutil.which('update-desktop-database'):
         command(['update-desktop-database', str(target.parent)])
     fd, archive = tempfile.mkstemp(prefix=name + '.restored-', dir=str(state))
@@ -441,13 +452,13 @@ if ! command -v python3 >/dev/null 2>&1; then
         elif command -v doas >/dev/null 2>&1; then set -- doas -n
         else echo "saypipe: install Python 3 on the host first" >&2; exit 1; fi
     fi
-    if command -v apt-get >/dev/null 2>&1; then "$@" apt-get install -y python3
-    elif command -v pacman >/dev/null 2>&1; then "$@" pacman -S --needed --noconfirm python
-    elif command -v dnf >/dev/null 2>&1; then "$@" dnf install -y python3
-    elif command -v yum >/dev/null 2>&1; then "$@" yum install -y python3
-    elif command -v zypper >/dev/null 2>&1; then "$@" zypper --non-interactive install python3
-    elif command -v apk >/dev/null 2>&1; then "$@" apk add python3
-    elif command -v pkg >/dev/null 2>&1; then "$@" pkg install -y python3
+    if command -v apt-get >/dev/null 2>&1; then "$@" apt-get install -y --no-remove -- python3
+    elif command -v pacman >/dev/null 2>&1; then "$@" pacman -S --needed --noconfirm -- python
+    elif command -v dnf >/dev/null 2>&1; then "$@" dnf install -y --setopt=obsoletes=0 -- python3
+    elif command -v yum >/dev/null 2>&1; then "$@" yum install -y --setopt=obsoletes=0 -- python3
+    elif command -v zypper >/dev/null 2>&1; then "$@" zypper --non-interactive install --no-force-resolution -- python3
+    elif command -v apk >/dev/null 2>&1; then "$@" apk add -- python3
+    elif command -v pkg >/dev/null 2>&1; then "$@" pkg install -y -U -- python3
     else echo "saypipe: install Python 3 on the host first" >&2; exit 1; fi
 fi
 '''

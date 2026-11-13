@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='saypipe-profiles-') as temporary:
         p.write_text(text)
         p.chmod(0o700)
     executable('app-viewer', '#!/bin/sh\nexit 0\n')
-    executable('update-desktop-database', '#!/bin/sh\nexit 0\n')
+    executable('update-desktop-database', '#!/bin/sh\n[ "${FAIL_DATABASE:-0}" = 0 ] || exit 43\nexit 0\n')
     executable('ssh', '#!/bin/sh\nexec /bin/sh\n')
     executable('xdg-mime', '#!' + sys.executable + '\n' + '''
 import configparser,os,sys
@@ -161,6 +161,16 @@ else:sys.exit(99)
                       ['--host-add', '--no-apps', 'minimal'], ['--host-add', '--force', 'offline']):
         r = subprocess.run([str(root / 'saypipe')] + arguments, env=env, capture_output=True, text=True)
         assert r.returncode == 0, (arguments, r.stdout, r.stderr)
+    r = subprocess.run([str(root / 'saypipe'), '--restore-apps', 'fixture'], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    run()
+    # Restoration can resume after the launcher is removed but cache refresh fails.
+    run('--restore', '--profile', 'example', success=False, extra_env={'FAIL_DATABASE': '1'})
+    assert not target.exists()
+    assert json.loads(state_file.read_text())['restoring']
+    run('--restore', '--profile', 'example')
+    assert not state_file.exists()
+    run()
     # Two concurrent setup operations serialize through the same kernel lock.
     commands = [sys.executable, str(helper), '--profiles-dir', str(profiles)]
     with (base / 'concurrent.log').open('w') as log:
@@ -182,10 +192,19 @@ else:sys.exit(99)
         bad = dict(profile, environment=environment)
         (profiles / 'example.json').write_text(json.dumps(bad))
         run(success=False)
-    for name in ('./payload.deb', 'dir/payload.deb', 'https://example.test/payload', '-y'):
+    for name in ('./payload.deb', 'dir/payload.deb', 'https://example.test/payload', '-y', 'openssh-server-', 'example+', 'example:amd64', 'example=1'):
         bad = dict(profile, packages={'apt-get': [name]})
         (profiles / 'example.json').write_text(json.dumps(bad))
         run(success=False)
+    for desktop_id in ('../outside.desktop', 'bad\n.desktop', '[Other].desktop'):
+        bad = dict(profile, desktop_id=desktop_id)
+        (profiles / 'example.json').write_text(json.dumps(bad))
+        run('--remote', 'fixture', success=False)
+    (profiles / 'example.json').write_text(json.dumps(profile))
+    original_source = (desktop_dir / 'example.desktop').read_text()
+    (desktop_dir / 'example.desktop').write_text(source.replace('image/png;image/jpeg;', 'image/png;[Default Applications];'))
+    run('--remote', 'fixture', success=False)
+    (desktop_dir / 'example.desktop').write_text(original_source)
     # Missing apps use only the declared package-manager argv and journal additions.
     executable('sudo', '#!/bin/sh\n[ "$1" = -n ] || exit 99\nshift\nexec "$@"\n')
     executable('dpkg-query', '#!' + sys.executable + '\n' + '''
@@ -200,13 +219,29 @@ print('install ok installed',end='')
 import json,os,shutil,sys
 from pathlib import Path
 base=Path(os.environ['FIXTURE'])
-assert sys.argv[1:3]==['install','-y'],sys.argv
-assert sys.argv[3:]==['example-app','xdg-utils'],sys.argv
-(base/'installed.json').write_text(json.dumps(sys.argv[3:]))
+assert sys.argv[1:5]==['install','-y','--no-remove','--'],sys.argv
+assert sys.argv[5:]==['example-app','xdg-utils'],sys.argv
+if os.environ.get('CONFLICTING_PKG')=='1':sys.exit(100)
+(base/'installed.json').write_text(json.dumps(sys.argv[5:]))
+shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applications/packaged.desktop')
+''')
+    executable('pkg', '#!' + sys.executable + '\n' + '''
+import json,os,shutil,sys
+from pathlib import Path
+base=Path(os.environ['FIXTURE'])
+p=base/'installed.json'
+if sys.argv[1:3]==['info','-e']:
+ names=json.loads(p.read_text()) if p.exists() else []
+ sys.exit(0 if sys.argv[-1] in names else 1)
+assert sys.argv[1:5]==['install','-y','-U','--'],sys.argv
+assert sys.argv[5:]==['example-app','xdg-utils'],sys.argv
+if os.environ.get('CONFLICTING_PKG')=='1':sys.exit(100)
+p.write_text(json.dumps(sys.argv[5:]))
 shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applications/packaged.desktop')
 ''')
     package_profile = dict(profile, id='packaged', desktop_id='packaged.desktop',
-                           default_mime_types=False, packages={'apt-get': ['example-app', 'xdg-utils']})
+                           default_mime_types=False, packages={'apt-get': ['example-app', 'xdg-utils'],
+                                                               'pkg': ['example-app', 'xdg-utils']})
     (profiles / 'packaged.json').write_text(json.dumps(package_profile))
     (profiles / 'example.json').write_text(json.dumps(profile))
     run()
@@ -214,6 +249,12 @@ shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applicat
     assert events[-1]['newly_installed'] == ['example-app', 'xdg-utils']
     run()
     assert len((base / 'state/saypipe/apps/package-events.jsonl').read_text().splitlines()) == len(events)
+    # A conflict requiring removal aborts before any preference changes.
+    (desktop_dir / 'packaged.desktop').unlink()
+    before = target.read_bytes()
+    run(success=False, extra_env={'CONFLICTING_PKG': '1'})
+    assert target.read_bytes() == before
+    (desktop_dir / 'packaged.desktop').write_text(source)
     unsupported = dict(profile, id='unsupported', desktop_id='unsupported.desktop', packages={})
     (profiles / 'unsupported.json').write_text(json.dumps(unsupported))
     assert 'SKIP unsupported' in run().stdout

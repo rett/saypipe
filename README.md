@@ -154,7 +154,8 @@ GPU initialization delays. Cairo reduced first-buffer time from about
 renderer, GTK 4.24.1, a virtualized Quadro RTX 4000, fresh private buses on
 the same connection; this measures first buffer submission). Large-image zooming
 may use more CPU. These settings apply to the SSH user's Loupe launcher, including local desktop
-launches on that host. They favor remote startup latency. Hosts primarily used
+launches on that host. Fully quit and reopen the app after setup to adopt
+new renderer settings. They favor remote startup latency. Hosts primarily used
 for local GPU viewing can use a custom profile with a different renderer or
 opt out with `--no-apps`.
 
@@ -167,7 +168,11 @@ Loupe package mappings cover apt, pacman, dnf/yum, zypper and apk. An unavailabl
 platform mapping is reported as `SKIP`; the Wayland transport remains usable.
 Package repositories must provide the named packages (including Loupe). Setup
 uses the existing repository indexes. It adds no repositories or signing keys,
-performs no index refresh or system-wide upgrade, and removes no packages.
+performs no separate index refresh or system-wide upgrade, and requests no
+package removals. Package managers may refresh metadata under their normal
+cache policy. Apt uses `--no-remove`; DNF/Yum disable obsoletes; zypper disables
+forced resolution. Pacman uses its default refusal of install conflicts.
+Alpine and FreeBSD package operations retain their normal solver behavior.
 Administrators should keep repository indexes and the installed system in
 sync, especially on rolling distributions. Requested profile packages and newly
 installed direct dependencies are recorded in `apps/package-events.jsonl`;
@@ -196,7 +201,8 @@ For example, after testing an application-specific setting:
 package manager to an argument list. `environment` accepts the supported
 renderer and toolkit switches listed in
 `ENVIRONMENT_VALUES` in the helper. Loader/interpreter environment settings
-and package paths or URLs are rejected.
+and package paths, URLs and selection operators are rejected. Package names,
+desktop IDs and MIME types use positive token grammars on both ends.
 `direct_launch` disables D-Bus desktop activation. `default_mime_types` selects
 the MIME types declared by that desktop file. Initial explicit setup makes the
 profile app their default, even when another viewer was previously selected;
@@ -225,7 +231,8 @@ Failures return nonzero; registration is retained so
 their per-user settings and recovery records. Use `--restore-apps` before
 uninstalling to undo settings; packages remain installed. Restoration changes
 only association entries still matching the recorded writes and refuses edited
-launchers. Completed restore records are archived in the state directory.
+launchers. Restoration is journaled and retryable if interrupted, including after launcher
+removal. Completed restore records are archived in the state directory.
 `--uninstall --purge` explicitly deletes local recovery state, so restore before
 purging if needed. The helper's `--check` mode reports readiness without
 installing or changing settings:
