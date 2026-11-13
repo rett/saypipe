@@ -276,7 +276,7 @@ install_app_support() {
     [ "$MODE" = system ] || return 0
     support=${PREFIX:-/usr/local}/share/saypipe
     for source_file in "$SRC_DIR/scripts/setup-apps.py" "$SRC_DIR"/scripts/app-profiles/*.json; do
-        [ -f "$source_file" ] || continue
+        is_app_support "$source_file" || continue
         relative=${source_file#"$SRC_DIR/scripts/"}
         destination=$support/$relative
         if { [ -e "$destination" ] || [ -L "$destination" ]; } && ! is_app_support "$destination"; then

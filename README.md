@@ -214,7 +214,9 @@ Conflicts are detected before preferences change. For apps that should keep thei
 set it to false. Only profiles with `default: true` are
 automatically applied. A profile ID stays bound to its desktop ID; restore it
 before reusing that ID for a different application. Bundled profiles include
-`"managed_by": "saypipe"` so the installer can identify its resource files. Additional profiles need their own functional and
+`"managed_by": "saypipe"` so the installer can identify and copy its resource files. Unmarked custom profiles
+can be supplied through `SAYPIPE_APP_PROFILES`; system installation skips them.
+Additional profiles need their own functional and
 performance validation; the Loupe measurements do not establish a benefit
 for every GTK application.
 

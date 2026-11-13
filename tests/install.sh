@@ -123,6 +123,9 @@ run --user --uninstall
 run --user --uninstall --purge
 [[ ! -e $XDG_CONFIG_HOME/saypipe && ! -e $XDG_STATE_HOME/saypipe ]] || fail 'purge left config/state'
 
+printf '%s\n' '{"schema":1,"id":"custom","desktop_id":"custom.desktop"}' > "$TEST_ROOT/source/scripts/app-profiles/custom.json"
+run
+[[ ! -e $PREFIX/share/saypipe/app-profiles/custom.json ]] || fail 'unmanaged source profile was copied'
 run
 [[ -f $PREFIX/bin/saypipe && ! -L $PREFIX/bin/saypipe ]] || fail 'system launcher was not copied'
 [[ -f $PREFIX/share/fish/vendor_completions.d/saypipe.fish ]] || fail 'custom PREFIX lost fish completion'
