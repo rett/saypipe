@@ -285,6 +285,13 @@ install_app_support() {
         as_root mkdir -p "${destination%/*}"
         install_copy "$source_file" "$destination" 0644
     done
+    for file in "$support"/app-profiles/*.json; do
+        is_app_support "$file" || continue
+        source_file=$SRC_DIR/scripts/app-profiles/${file##*/}
+        if ! is_app_support "$source_file"; then
+            as_root rm -f -- "$file" || die "failed to remove obsolete profile $file"
+        fi
+    done
 }
 uninstall_app_support() {
     [ "$MODE" = system ] || return 0

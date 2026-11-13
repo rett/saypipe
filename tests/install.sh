@@ -126,7 +126,11 @@ run --user --uninstall --purge
 printf '%s\n' '{"schema":1,"id":"custom","desktop_id":"custom.desktop"}' > "$TEST_ROOT/source/scripts/app-profiles/custom.json"
 run
 [[ ! -e $PREFIX/share/saypipe/app-profiles/custom.json ]] || fail 'unmanaged source profile was copied'
+printf '%s\n' '{"managed_by": "saypipe"}' > "$PREFIX/share/saypipe/app-profiles/obsolete.json"
+printf '%s\n' '{"id":"user"}' > "$PREFIX/share/saypipe/app-profiles/user.json"
 run
+[[ ! -e $PREFIX/share/saypipe/app-profiles/obsolete.json ]] || fail 'obsolete managed profile survived upgrade'
+[[ -f $PREFIX/share/saypipe/app-profiles/user.json ]] || fail 'upgrade removed an unmanaged profile'
 [[ -f $PREFIX/bin/saypipe && ! -L $PREFIX/bin/saypipe ]] || fail 'system launcher was not copied'
 [[ -f $PREFIX/share/fish/vendor_completions.d/saypipe.fish ]] || fail 'custom PREFIX lost fish completion'
 [[ -f $PREFIX/share/saypipe/setup-apps.py ]] || fail 'system app helper missing'

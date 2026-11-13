@@ -174,8 +174,7 @@ cache policy. Apt uses `--no-remove`; DNF/Yum disable obsoletes; zypper disables
 forced resolution. Pacman uses its default refusal of install conflicts.
 Alpine and FreeBSD package operations retain their normal solver behavior.
 Administrators should keep repository indexes and the installed system in
-sync, especially on rolling distributions. Requested profile packages and newly
-installed direct dependencies are recorded in `apps/package-events.jsonl`;
+sync, especially on rolling distributions. Requested profile packages and which of those were newly installed are recorded in `apps/package-events.jsonl`;
 Python bootstrapping reports its package operation on the SSH output.
 
 Profiles are JSON data in `scripts/app-profiles/`, or
