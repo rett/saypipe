@@ -287,6 +287,24 @@ else:sys.exit(99)
     (desktop_dir / 'example.desktop').write_text(source.replace('image/png;image/jpeg;', 'image/png;[Default Applications];'))
     run('--remote', 'fixture', success=False)
     (desktop_dir / 'example.desktop').write_text(original_source)
+    # Cross-referenced prior desktop defaults on disjoint MIME types do not
+    # create restoration dependencies between otherwise independent profiles.
+    run('--restore')
+    (desktop_dir / 'example.desktop').write_text(source.replace('image/png;image/jpeg;', 'image/png;'))
+    (desktop_dir / 'second.desktop').write_text(source.replace('image/png;image/jpeg;', 'image/jpeg;'))
+    second['default_mime_types'] = True
+    (profiles / 'second.json').write_text(json.dumps(second))
+    write_defaults({'image/png': 'second.desktop', 'image/jpeg': 'example.desktop'})
+    run()
+    run('--restore')
+    assert read_defaults() == {'image/png': 'second.desktop', 'image/jpeg': 'example.desktop'}
+    assert not target.exists()
+    assert not (base / 'data/applications/second.desktop').exists()
+    (desktop_dir / 'example.desktop').write_text(original_source)
+    second['default_mime_types'] = False
+    (profiles / 'second.json').write_text(json.dumps(second))
+    write_defaults({'image/png': 'old.desktop', 'image/jpeg': 'old.desktop'})
+    run()
     # Missing apps use only the declared package-manager argv and journal additions.
     executable('sudo', '#!/bin/sh\n[ "$1" = -n ] || exit 99\nshift\nexec "$@"\n')
     executable('dpkg-query', '#!' + sys.executable + '\n' + '''

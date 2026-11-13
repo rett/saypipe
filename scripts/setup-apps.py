@@ -499,7 +499,8 @@ def restore_profile(state, name):
         if other_path == record_path:
             continue
         other = json.loads(other_path.read_text())
-        if record['desktop_id'] in other.get('previous_defaults', {}).values():
+        overlapping = set(record.get('managed_mime_types', [])) & set(other.get('previous_defaults', {}))
+        if any(other['previous_defaults'][mime] == record['desktop_id'] for mime in overlapping):
             raise ValueError('restore dependent profile ' + other_path.stem + ' before ' + name)
     desktop_id = record['desktop_id']
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*\.desktop', desktop_id):
