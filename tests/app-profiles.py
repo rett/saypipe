@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Exercise real profile CLI entry points with private desktop and SSH fixtures."""
+import configparser
 import json
 import os
 from pathlib import Path
@@ -26,15 +27,27 @@ with tempfile.TemporaryDirectory(prefix='saypipe-profiles-') as temporary:
     for name in ('home', 'config', 'data', 'state'):
         (base / name).mkdir()
     profile = {'schema': 1, 'id': 'example', 'desktop_id': 'example.desktop',
-               'default': True, 'packages': {}, 'environment': {'APP_MODE': 'fast'},
+               'default': True, 'packages': {}, 'environment': {'GSK_RENDERER': 'cairo'},
                'direct_launch': True, 'default_mime_types': True}
     (profiles / 'example.json').write_text(json.dumps(profile))
     source = ('[Desktop Entry]\nType=Application\nName=Example\nExec=app-viewer %U\n'
               'DBusActivatable=true\nMimeType=image/png;image/jpeg;\n'
               '\n[Desktop Action Extra]\nExec=app-viewer --extra\n')
     (desktop_dir / 'example.desktop').write_text(source)
-    defaults = base / 'defaults.json'
-    defaults.write_text(json.dumps({'image/png': 'old.desktop', 'image/jpeg': 'old.desktop'}))
+    defaults = base / 'config/mimeapps.list'
+    def write_defaults(values):
+        config = configparser.ConfigParser(interpolation=None)
+        config.optionxform = str
+        config['Default Applications'] = values
+        config['Added Associations'] = {'image/png': 'associated.desktop;', 'image/jpeg': 'associated.desktop;'}
+        with defaults.open('w') as out:
+            config.write(out, space_around_delimiters=False)
+    def read_defaults():
+        config = configparser.ConfigParser(interpolation=None)
+        config.optionxform = str
+        config.read(defaults)
+        return {key: value.rstrip(';') for key, value in config['Default Applications'].items()}
+    write_defaults({'image/png': 'old.desktop', 'image/jpeg': 'old.desktop'})
     def executable(name, text):
         p = tools / name
         p.write_text(text)
@@ -43,16 +56,27 @@ with tempfile.TemporaryDirectory(prefix='saypipe-profiles-') as temporary:
     executable('update-desktop-database', '#!/bin/sh\nexit 0\n')
     executable('ssh', '#!/bin/sh\nexec /bin/sh\n')
     executable('xdg-mime', '#!' + sys.executable + '\n' + '''
-import json,os,sys
+import configparser,os,sys
 from pathlib import Path
-p=Path(os.environ['FIXTURE'])/'defaults.json'
-d=json.loads(p.read_text())
+p=Path(os.environ['XDG_CONFIG_HOME'])/'mimeapps.list'
+c=configparser.ConfigParser(interpolation=None)
+c.optionxform=str
+c.read(p)
 a=sys.argv[1:]
 if a[:2]==['query','default']:
- print(d.get(a[2],''))
+ print(c.get('Default Applications',a[2],fallback='').split(';')[0])
 elif a[0]=='default':
- if os.environ.get('FAIL_MIME')==a[2] and a[1]=='example.desktop':sys.exit(42)
- d[a[2]]=a[1];p.write_text(json.dumps(d))
+ desktop,mime=a[1:]
+ if not c.has_section('Added Associations'):c.add_section('Added Associations')
+ old=c.get('Added Associations',mime,fallback='')
+ values=[desktop]+[v for v in old.split(';') if v and v!=desktop]
+ c.set('Added Associations',mime,';'.join(values)+';')
+ failed=os.environ.get('FAIL_MIME')==mime and desktop=='example.desktop'
+ if failed:
+  c.set('Default Applications','text/plain','concurrent.desktop')
+ else:c.set('Default Applications',mime,desktop+';')
+ with p.open('w') as out:c.write(out,space_around_delimiters=False)
+ if failed:sys.exit(42)
 else:sys.exit(99)
 ''')
     def run(*args, success=True, extra_env=None):
@@ -67,10 +91,10 @@ else:sys.exit(99)
     assert not (base / 'state/saypipe').exists(), 'check mutated state'
     run()
     content = target.read_text()
-    assert 'Exec=/usr/bin/env APP_MODE=fast ' + str(tools / 'app-viewer') + ' %U' in content
+    assert 'Exec=/usr/bin/env GSK_RENDERER=cairo ' + str(tools / 'app-viewer') + ' %U' in content
     assert 'DBusActivatable=false' in content
     assert '[Desktop Action Extra]\nExec=app-viewer --extra' in content
-    assert set(json.loads(defaults.read_text()).values()) == {'example.desktop'}
+    assert set(read_defaults().values()) == {'example.desktop'}
     run('--check')
     state_file = base / 'state/saypipe/apps/example.json'
     state = json.loads(state_file.read_text())
@@ -86,10 +110,10 @@ else:sys.exit(99)
     assert '# user edit' in target.read_text()
     target.write_text(target.read_text().replace('\n# user edit\n', ''))
     # An intentional new image default survives refresh attempts.
-    defaults.write_text(json.dumps({'image/png': 'user.desktop', 'image/jpeg': 'example.desktop'}))
+    write_defaults({'image/png': 'user.desktop', 'image/jpeg': 'example.desktop'})
     run(success=False)
-    assert json.loads(defaults.read_text())['image/png'] == 'user.desktop'
-    defaults.write_text(json.dumps({'image/png': 'example.desktop', 'image/jpeg': 'example.desktop'}))
+    assert read_defaults()['image/png'] == 'user.desktop'
+    write_defaults({'image/png': 'example.desktop', 'image/jpeg': 'example.desktop'})
     # SSH bundles carry custom profiles and honor explicit non-default selection.
     profile['default'] = False
     (profiles / 'example.json').write_text(json.dumps(profile))
@@ -98,12 +122,36 @@ else:sys.exit(99)
     # Failed MIME changes restore the prior launcher and changed associations.
     target.unlink()
     state_file.unlink()
-    defaults.write_text(json.dumps({'image/png': 'old.desktop', 'image/jpeg': 'old.desktop'}))
+    write_defaults({'image/png': 'old.desktop', 'image/jpeg': 'old.desktop'})
     profile['default'] = True
     (profiles / 'example.json').write_text(json.dumps(profile))
     run(success=False, extra_env={'FAIL_MIME': 'image/jpeg'})
     assert not target.exists()
-    assert set(json.loads(defaults.read_text()).values()) == {'old.desktop'}
+    assert read_defaults()['image/png'] == 'old.desktop'
+    assert read_defaults()['image/jpeg'] == 'old.desktop'
+    assert read_defaults()['text/plain'] == 'concurrent.desktop'
+    associations = configparser.ConfigParser(interpolation=None)
+    associations.read(defaults)
+    assert associations['Added Associations']['image/png'] == 'associated.desktop;'
+    assert associations['Added Associations']['image/jpeg'] == 'associated.desktop;'
+    run()
+    # Conflicting MIME ownership is detected before either desktop override changes.
+    second = dict(profile, id='second', desktop_id='second.desktop')
+    (profiles / 'second.json').write_text(json.dumps(second))
+    (desktop_dir / 'second.desktop').write_text(source)
+    before = target.read_bytes()
+    run(success=False)
+    assert target.read_bytes() == before
+    assert not (base / 'data/applications/second.desktop').exists()
+    second['default_mime_types'] = False
+    second['environment'] = {'QT_QPA_PLATFORM': 'wayland'}
+    (profiles / 'second.json').write_text(json.dumps(second))
+    run()
+    assert 'QT_QPA_PLATFORM=wayland' in (base / 'data/applications/second.desktop').read_text()
+    run()
+    run('--restore')
+    assert not target.exists()
+    assert read_defaults()['image/png'] == 'old.desktop'
     run()
     # Public saypipe registration provisions the host, while offline/minimal
     # registration and ordinary launches retain their original transport behavior.
@@ -113,6 +161,63 @@ else:sys.exit(99)
                       ['--host-add', '--no-apps', 'minimal'], ['--host-add', '--force', 'offline']):
         r = subprocess.run([str(root / 'saypipe')] + arguments, env=env, capture_output=True, text=True)
         assert r.returncode == 0, (arguments, r.stdout, r.stderr)
+    # Two concurrent setup operations serialize through the same kernel lock.
+    commands = [sys.executable, str(helper), '--profiles-dir', str(profiles)]
+    with (base / 'concurrent.log').open('w') as log:
+        processes = [subprocess.Popen(commands, env=env, stdout=log, stderr=log) for _ in range(2)]
+        assert all(p.wait(timeout=30) == 0 for p in processes)
+    # Removed profile definitions can still restore their recorded settings.
+    (profiles / 'example.json').unlink()
+    run('--restore', '--profile', 'example')
+    assert not target.exists()
+    (profiles / 'example.json').write_text(json.dumps(profile))
+    run()
+    # Crash recovery accepts the recorded pending state and refuses a third-party default.
+    record = json.loads(state_file.read_text())
+    record['pending_sha256'] = record['sha256']
+    state_file.write_text(json.dumps(record))
+    run()
+    assert 'pending_sha256' not in json.loads(state_file.read_text())
+    for environment in ({'LD_PRELOAD': '/tmp/code.so'}, {'PATH': '/tmp'}):
+        bad = dict(profile, environment=environment)
+        (profiles / 'example.json').write_text(json.dumps(bad))
+        run(success=False)
+    for name in ('./payload.deb', 'dir/payload.deb', 'https://example.test/payload', '-y'):
+        bad = dict(profile, packages={'apt-get': [name]})
+        (profiles / 'example.json').write_text(json.dumps(bad))
+        run(success=False)
+    # Missing apps use only the declared package-manager argv and journal additions.
+    executable('sudo', '#!/bin/sh\n[ "$1" = -n ] || exit 99\nshift\nexec "$@"\n')
+    executable('dpkg-query', '#!' + sys.executable + '\n' + '''
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FIXTURE'])/'installed.json'
+names=json.loads(p.read_text()) if p.exists() else []
+if sys.argv[-1] not in names:sys.exit(1)
+print('install ok installed',end='')
+''')
+    executable('apt-get', '#!' + sys.executable + '\n' + '''
+import json,os,shutil,sys
+from pathlib import Path
+base=Path(os.environ['FIXTURE'])
+assert sys.argv[1:3]==['install','-y'],sys.argv
+assert sys.argv[3:]==['example-app','xdg-utils'],sys.argv
+(base/'installed.json').write_text(json.dumps(sys.argv[3:]))
+shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applications/packaged.desktop')
+''')
+    package_profile = dict(profile, id='packaged', desktop_id='packaged.desktop',
+                           default_mime_types=False, packages={'apt-get': ['example-app', 'xdg-utils']})
+    (profiles / 'packaged.json').write_text(json.dumps(package_profile))
+    (profiles / 'example.json').write_text(json.dumps(profile))
+    run()
+    events = [json.loads(line) for line in (base / 'state/saypipe/apps/package-events.jsonl').read_text().splitlines()]
+    assert events[-1]['newly_installed'] == ['example-app', 'xdg-utils']
+    run()
+    assert len((base / 'state/saypipe/apps/package-events.jsonl').read_text().splitlines()) == len(events)
+    unsupported = dict(profile, id='unsupported', desktop_id='unsupported.desktop', packages={})
+    (profiles / 'unsupported.json').write_text(json.dumps(unsupported))
+    assert 'SKIP unsupported' in run().stdout
+    (profiles / 'unsupported.json').unlink()
     # Reject unknown instructions rather than accepting executable profile content.
     profile['command'] = 'touch /tmp/unsafe'
     (profiles / 'example.json').write_text(json.dumps(profile))

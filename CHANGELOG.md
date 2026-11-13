@@ -9,7 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Automatic recommended app setup when registering a host, with a minimal-host opt-out and an explicit refresh command.
-- Reusable declarative app profiles, including Loupe image associations, reliable direct launching and faster Cairo rendering, with backups and custom-edit detection.
+- Reusable declarative app profiles, including Loupe image associations, reliable direct launching and faster Cairo rendering, with backups, restoration, and custom-edit detection.
 
 ## [0.1.0] - 2026-11-13
 

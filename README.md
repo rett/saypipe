@@ -140,6 +140,7 @@ install packages or rewrite application preferences.
 ```
 saypipe --host-add myvm                  # register and provision recommended apps
 saypipe --setup-apps myvm                # refresh existing host application setup
+saypipe --restore-apps myvm              # restore recorded settings; keep packages
 saypipe --host-add --no-apps myvm        # register a minimal host
 saypipe --host-add --force myvm          # offline registration, including no app setup
 ```
@@ -149,8 +150,13 @@ window controls, sets its supported image formats as defaults for the SSH
 user, and creates a per-user desktop launcher with direct activation and
 `GSK_RENDERER=cairo`. This avoids the observed intermittent D-Bus launch and
 GPU initialization delays. Cairo reduced first-buffer time from about
-3.2 to 1.4 seconds in workstation-to-host measurements. Large-image zooming
-may use more CPU. These settings apply to Loupe's launcher.
+3.2 to 1.4 seconds in workstation-to-host measurements (two cold starts per
+renderer, GTK 4.24.1, a virtualized Quadro RTX 4000, fresh private buses on
+the same connection; this measures first buffer submission). Large-image zooming
+may use more CPU. These settings apply to the SSH user's Loupe launcher, including local desktop
+launches on that host. They favor remote startup latency. Hosts primarily used
+for local GPU viewing can use a custom profile with a different renderer or
+opt out with `--no-apps`.
 
 App setup uses Python 3.8 or newer locally and remotely. The installer installs
 local Python when missing; remote setup installs Python when absent. Package
@@ -159,7 +165,13 @@ account needs a password, install the reported packages in an interactive SSH
 terminal and retry. Existing applications can be configured without privilege.
 Loupe package mappings cover apt, pacman, dnf/yum, zypper and apk. An unavailable
 platform mapping is reported as `SKIP`; the Wayland transport remains usable.
-Package repositories must provide the named packages (including Loupe).
+Package repositories must provide the named packages (including Loupe). Setup
+uses the existing repository indexes. It adds no repositories or signing keys,
+performs no index refresh or system-wide upgrade, and removes no packages.
+Administrators should keep repository indexes and the installed system in
+sync, especially on rolling distributions. Requested profile packages and newly
+installed direct dependencies are recorded in `apps/package-events.jsonl`;
+Python bootstrapping reports its package operation on the SSH output.
 
 Profiles are JSON data in `scripts/app-profiles/`, or
 `PREFIX/share/saypipe/app-profiles/` for copied system installations.
@@ -181,11 +193,17 @@ For example, after testing an application-specific setting:
 ```
 
 `desktop_id` identifies the package's desktop file. `packages` maps a supported
-package manager to an argument list. `environment` contains literal environment
-values using letters, digits, `_ . : / + -` (no shell commands or whitespace).
-`direct_launch` disables D-Bus desktop activation. `default_mime_types` applies
-the MIME types declared by that desktop file; set it to false for an app that
-should keep its existing associations. Only profiles with `default: true` are
+package manager to an argument list. `environment` accepts the supported
+renderer and toolkit switches listed in
+`ENVIRONMENT_VALUES` in the helper. Loader/interpreter environment settings
+and package paths or URLs are rejected.
+`direct_launch` disables D-Bus desktop activation. `default_mime_types` selects
+the MIME types declared by that desktop file. Initial explicit setup makes the
+profile app their default, even when another viewer was previously selected;
+the previous associations are saved. This is the requested default-app setup.
+Two selected profiles claiming the same MIME type are rejected before
+preferences change. For apps that should keep their existing associations,
+set it to false. Only profiles with `default: true` are
 automatically applied. Additional profiles need their own functional and
 performance validation; the Loupe measurements do not establish a benefit
 for every GTK application.
@@ -194,9 +212,22 @@ Prior launcher contents and MIME defaults are saved under
 `~/.local/state/saypipe/apps/` on the target host. Reapplying a profile refreshes
 an unchanged managed launcher from the current package desktop file. Edited
 launchers or intentional changes to managed MIME defaults are preserved and
-reported as conflicts. Failures return nonzero; registration is retained so
+reported as conflicts. Original settings and last-written launcher hashes are
+kept in the journal before changes. Interrupted setup resumes on the next run
+under a kernel-released file lock; the state filesystem must support `flock`.
+A pending run accepts only original or intended MIME defaults, preserving other
+choices as conflicts. Missing/corrupt state with a differing override requires
+manual inspection. Removed profile definitions leave their settings in place;
+`--restore-apps` can restore those recorded profiles. A removed package desktop
+file triggers dependency installation when supported, or a clear failure.
+Failures return nonzero; registration is retained so
 `--setup-apps HOST` can retry. Uninstalling saypipe keeps the applications and
-their per-user settings. The helper's `--check` mode reports readiness without
+their per-user settings and recovery records. Use `--restore-apps` before
+uninstalling to undo settings; packages remain installed. Restoration changes
+only association entries still matching the recorded writes and refuses edited
+launchers. Completed restore records are archived in the state directory.
+`--uninstall --purge` explicitly deletes local recovery state, so restore before
+purging if needed. The helper's `--check` mode reports readiness without
 installing or changing settings:
 
 ```

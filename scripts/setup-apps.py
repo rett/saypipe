@@ -17,6 +17,17 @@ import sys
 import tempfile
 
 BUNDLED_PROFILES = globals().get('BUNDLED_PROFILES')
+ENVIRONMENT_VALUES = {
+    'GSK_RENDERER': {'cairo', 'gl', 'opengl', 'vulkan'},
+    'GDK_BACKEND': {'wayland', 'x11'},
+    'QT_QPA_PLATFORM': {'wayland', 'xcb'},
+    'QT_QUICK_BACKEND': {'software', 'opengl'},
+    'GTK_USE_PORTAL': {'0', '1'},
+    'MOZ_ENABLE_WAYLAND': {'0', '1'},
+    'ELECTRON_OZONE_PLATFORM_HINT': {'auto', 'wayland', 'x11'},
+}
+ASSOCIATION_SECTIONS = {'Default Applications', 'Added Associations', 'Removed Associations'}
+
 
 
 def command(args, **kwargs):
@@ -65,14 +76,14 @@ def validate(profile):
         if not isinstance(names, list) or not names:
             raise ValueError('package list must be nonempty')
         for name in names:
-            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.:/-]*', name):
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.:-]*', name):
                 raise ValueError('invalid package name')
     environment = profile.get('environment', {})
     if not isinstance(environment, dict):
         raise ValueError('environment must be an object')
     for key, value in environment.items():
-        if not re.fullmatch(r'[A-Z_][A-Z0-9_]*', key) or not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/+-]*', value):
-            raise ValueError('invalid environment assignment')
+        if key not in ENVIRONMENT_VALUES or not isinstance(value, str) or value not in ENVIRONMENT_VALUES[key]:
+            raise ValueError('unsupported environment assignment: ' + key)
     return profile
 
 
@@ -96,6 +107,27 @@ def package_manager():
     return next((m for m in ('apt-get', 'dnf', 'yum', 'zypper', 'pacman', 'apk') if shutil.which(m)), None)
 
 
+def package_installed(manager, name):
+    queries = {'apt-get': ['dpkg-query', '-W', '-f=${Status}', name],
+               'pacman': ['pacman', '-Q', name], 'dnf': ['rpm', '-q', name],
+               'yum': ['rpm', '-q', name], 'zypper': ['rpm', '-q', name],
+               'apk': ['apk', 'info', '-e', name], 'pkg': ['pkg', 'info', '-e', name]}
+    result = subprocess.run(queries[manager], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return result.returncode == 0 and (manager != 'apt-get' or result.stdout == 'install ok installed')
+
+
+def package_event(event):
+    state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'saypipe/apps'
+    path = state / 'package-events.jsonl'
+    if path.is_symlink():
+        raise ValueError('refusing package journal symlink')
+    with path.open('a') as out:
+        os.chmod(path, 0o600)
+        out.write(json.dumps(event) + '\n')
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def install_packages(manager, names):
     switches = {'apt-get': ['install', '-y'], 'dnf': ['install', '-y'],
                 'yum': ['install', '-y'], 'pacman': ['-S', '--needed', '--noconfirm'],
@@ -108,7 +140,15 @@ def install_packages(manager, names):
             prefix = ['doas', '-n']
         else:
             raise ValueError('install packages as administrator first: ' + ' '.join(names))
-    command(prefix + [manager] + switches[manager] + names)
+    missing = [name for name in names if not package_installed(manager, name)]
+    package_event({'phase': 'planned', 'manager': manager, 'requested': names, 'missing': missing})
+    result = subprocess.run(prefix + [manager] + switches[manager] + names)
+    added = [name for name in missing if package_installed(manager, name)]
+    package_event({'phase': 'finished', 'manager': manager, 'requested': names,
+                   'newly_installed': added, 'exit': result.returncode})
+    result.check_returncode()
+    if added:
+        print('INSTALLED: ' + ' '.join(added), flush=True)
 
 
 def desktop_source(desktop_id):
@@ -177,52 +217,116 @@ def mime_default(mime):
     return subprocess.check_output(['xdg-mime', 'query', 'default', mime], text=True).strip()
 
 
-def restore_default(mime, old, desktop_id):
-    if mime_default(mime) != desktop_id:
-        return
-    if old:
-        command(['xdg-mime', 'default', old, mime])
-        return
-    # Removing just this desktop id preserves unrelated changes and associations.
+def association_files():
     config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
     data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
+    paths = set()
     for directory in (config, data / 'applications'):
-        for path in directory.glob('*mimeapps.list'):
-            before = path.read_text()
-            active = False
-            lines = []
-            for line in before.splitlines():
-                if line.startswith('['):
-                    active = line == '[Default Applications]'
-                if active and line.startswith(mime + '='):
-                    values = [v for v in line.split('=', 1)[1].split(';') if v and v != desktop_id]
-                    if not values:
-                        continue
-                    line = mime + '=' + ';'.join(values) + ';'
-                lines.append(line)
-            after = '\n'.join(lines) + '\n'
-            if after != before:
-                atomic_write(path, after.encode(), path.stat().st_mode & 0o777)
+        paths.add(directory / 'mimeapps.list')
+        paths.update(directory.glob('*mimeapps.list'))
+        for desktop in os.environ.get('XDG_CURRENT_DESKTOP', '').lower().split(':'):
+            if re.fullmatch(r'[a-z0-9_-]+', desktop):
+                paths.add(directory / (desktop + '-mimeapps.list'))
+    return sorted(paths)
 
 
-def apply_profile(profile, check):
+def association_snapshot(mimes):
+    snapshot = {}
+    for path in association_files():
+        values = {section: {mime: None for mime in mimes} for section in ASSOCIATION_SECTIONS}
+        section = ''
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if line.startswith('[') and line.endswith(']'):
+                    section = line[1:-1]
+                elif section in values and '=' in line:
+                    key, value = line.split('=', 1)
+                    if key in mimes:
+                        values[section][key] = value
+        snapshot[str(path)] = values
+    return snapshot
+
+
+def restore_associations(before, written):
+    # Touch only entries still equal to what this setup wrote. Other MIME types,
+    # sections and subsequent user edits survive restoration.
+    current = association_snapshot({mime for sections in written.values()
+                                    for values in sections.values() for mime in values})
+    for filename, sections in written.items():
+        path = Path(filename)
+        changes = {}
+        for section, values in sections.items():
+            for mime, value in values.items():
+                old = before.get(filename, {}).get(section, {}).get(mime)
+                now = current.get(filename, {}).get(section, {}).get(mime)
+                if value != old and now == value:
+                    changes[(section, mime)] = old
+        if not changes or not path.exists():
+            continue
+        text = path.read_text()
+        lines = []
+        section = ''
+        def insert_missing(group):
+            for key in list(changes):
+                if key[0] == group:
+                    value = changes.pop(key)
+                    if value is not None:
+                        lines.append(key[1] + '=' + value)
+        for line in text.splitlines():
+            if line.startswith('[') and line.endswith(']'):
+                insert_missing(section)
+                section = line[1:-1]
+            key = (section, line.split('=', 1)[0])
+            if key in changes:
+                value = changes.pop(key)
+                if value is None:
+                    continue
+                line = key[1] + '=' + value
+            lines.append(line)
+        insert_missing(section)
+        for group in sorted({key[0] for key, value in changes.items() if value is not None}):
+            lines.append('[' + group + ']')
+            insert_missing(group)
+        atomic_write(path, ('\n'.join(lines) + '\n').encode(), path.stat().st_mode & 0o777)
+
+
+def prepare_profile(profile, check):
     manager = package_manager()
     source = desktop_source(profile['desktop_id'])
     if not source or not shutil.which('xdg-mime'):
         packages = profile.get('packages', {}).get(manager)
         if not packages:
             print('SKIP {}: no package mapping for {}'.format(profile['id'], manager or 'this platform'))
-            return True
+            return None
         if check:
             print('MISSING ' + profile['id'])
-            return False
+            return None
+        print('INSTALL {}: {} {}'.format(profile['id'], manager, ' '.join(packages)), flush=True)
         install_packages(manager, packages)
         source = desktop_source(profile['desktop_id'])
         if not source:
             raise ValueError('package did not provide ' + profile['desktop_id'])
     if not shutil.which('xdg-mime'):
         raise ValueError('xdg-mime is required (install xdg-utils)')
-    desired, mimes = render_desktop(source.read_text(), profile)
+    return render_desktop(source.read_text(), profile)
+
+
+def prepare_profiles(profiles, check):
+    plans = []
+    owners = {}
+    for profile in profiles:
+        plan = prepare_profile(profile, check)
+        if plan:
+            for mime in plan[1]:
+                if mime in owners:
+                    raise ValueError('conflicting MIME profiles for {}: {} and {}'.format(mime, owners[mime], profile['id']))
+                owners[mime] = profile['id']
+        plans.append((profile, plan))
+    return plans
+
+
+def apply_profile(profile, check, plan):
+    desired, mimes = plan
     data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
     state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'saypipe/apps'
     target = data / 'applications' / profile['desktop_id']
@@ -246,21 +350,39 @@ def apply_profile(profile, check):
         for mime in record.get('managed_mime_types', []):
             if mime in current_defaults and current_defaults[mime] != profile['desktop_id']:
                 raise ValueError('custom MIME default preserved: ' + mime)
+    if record and record.get('pending_sha256'):
+        for mime, current in current_defaults.items():
+            if current not in (profile['desktop_id'], record['previous_defaults'].get(mime)):
+                raise ValueError('custom MIME default preserved during recovery: ' + mime)
+    before_associations = association_snapshot(mimes)
+    written_associations = {}
     if record is None:
         record = {'desktop_id': profile['desktop_id'], 'previous_defaults': current_defaults,
-                  'previous_desktop': base64.b64encode(previous).decode() if previous is not None else None}
+                  'previous_desktop': base64.b64encode(previous).decode() if previous is not None else None,
+                  'previous_mode': previous_mode}
     for mime, old in current_defaults.items():
         record['previous_defaults'].setdefault(mime, old)
-    record['managed_mime_types'] = mimes
+    record['managed_mime_types'] = list(dict.fromkeys(record.get('managed_mime_types', []) + mimes))
+    for filename, sections in before_associations.items():
+        for section, values in sections.items():
+            stored = record.setdefault('previous_associations', {}).setdefault(filename, {}).setdefault(section, {})
+            for mime, value in values.items():
+                stored.setdefault(mime, value)
     rollback_record = json.loads(json.dumps(record))
     record['pending_sha256'] = digest(desired)
     # Record the original associations before mutation; retained across retries/upgrades.
     atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
+    print('APPLY {}: launcher {}, {} MIME defaults'.format(profile['id'], target, len(mimes)), flush=True)
     try:
         atomic_write(target, desired, previous_mode)
         for mime, old in current_defaults.items():
             if old != profile['desktop_id']:
-                command(['xdg-mime', 'default', profile['desktop_id'], mime])
+                try:
+                    command(['xdg-mime', 'default', profile['desktop_id'], mime])
+                finally:
+                    for filename, sections in association_snapshot([mime]).items():
+                        for section, values in sections.items():
+                            written_associations.setdefault(filename, {}).setdefault(section, {}).update(values)
         if any(mime_default(m) != profile['desktop_id'] for m in mimes):
             raise ValueError('image default verification failed')
         if shutil.which('update-desktop-database'):
@@ -270,16 +392,46 @@ def apply_profile(profile, check):
             target.unlink(missing_ok=True)
         else:
             atomic_write(target, previous, previous_mode)
-        for mime, old in current_defaults.items():
-            if old != profile['desktop_id']:
-                restore_default(mime, old, profile['desktop_id'])
+        restore_associations(before_associations, written_associations)
         atomic_write(record_path, (json.dumps(rollback_record, indent=2) + '\n').encode())
         raise
     record['sha256'] = digest(desired)
+    for filename, sections in association_snapshot(mimes).items():
+        for section, values in sections.items():
+            record.setdefault('written_associations', {}).setdefault(filename, {}).setdefault(section, {}).update(values)
     record.pop('pending_sha256', None)
     atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     print('READY ' + profile['id'])
     return True
+
+
+def restore_profile(state, name):
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
+        raise ValueError('invalid profile id')
+    record_path = state / (name + '.json')
+    record = json.loads(record_path.read_text())
+    if record.get('pending_sha256'):
+        raise ValueError('finish interrupted setup before restoring ' + name)
+    desktop_id = record['desktop_id']
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*\.desktop', desktop_id):
+        raise ValueError('invalid recorded desktop id')
+    target = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'applications' / desktop_id
+    if target.is_symlink() or not target.is_file() or digest(target.read_bytes()) != record.get('sha256'):
+        raise ValueError('custom or missing desktop launcher preserved: ' + str(target))
+    if 'previous_associations' not in record:
+        raise ValueError('older setup record lacks association backups; restore from its previous_defaults manually')
+    restore_associations(record['previous_associations'], record.get('written_associations', {}))
+    original = record['previous_desktop']
+    if original is None:
+        target.unlink()
+    else:
+        atomic_write(target, base64.b64decode(original), record.get('previous_mode', 0o644))
+    if shutil.which('update-desktop-database'):
+        command(['update-desktop-database', str(target.parent)])
+    fd, archive = tempfile.mkstemp(prefix=name + '.restored-', dir=str(state))
+    os.close(fd)
+    os.replace(record_path, archive)
+    print('RESTORED ' + name + ' (packages retained)')
 
 
 BOOTSTRAP = '''set -eu
@@ -306,14 +458,16 @@ def main():
     if sys.version_info < (3, 8):
         parser.error('Python 3.8 or newer is required')
     parser.add_argument('--remote')
-    parser.add_argument('--check', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true')
+    mode.add_argument('--restore', action='store_true')
     parser.add_argument('--profile', action='append', default=[])
     parser.add_argument('--profiles-dir', type=Path, default=Path(__file__).resolve().parent / 'app-profiles')
     parser.add_argument('--ssh-arg', action='append', default=[])
     args = parser.parse_args()
-    profiles = load_profiles(args.profiles_dir)
+    profiles = [] if args.restore else load_profiles(args.profiles_dir)
     names = {p['id'] for p in profiles}
-    if set(args.profile) - names:
+    if not args.restore and set(args.profile) - names:
         parser.error('unknown profile: ' + ', '.join(sorted(set(args.profile) - names)))
     profiles = [p for p in profiles if p['id'] in args.profile] if args.profile else [p for p in profiles if p.get('default')]
     if args.remote:
@@ -327,19 +481,31 @@ def main():
         runner = '__file__="/saypipe-apps";' + runner
         script = (BOOTSTRAP if not args.check else 'set -eu\n')
         script += 'exec python3 -c ' + shlex.quote(runner) + (' --check' if args.check else '')
-        script += ''.join(' --profile ' + shlex.quote(p['id']) for p in profiles) + '\n'
+        script += ' --restore' if args.restore else ''
+        selected = args.profile if args.restore else [p['id'] for p in profiles]
+        script += ''.join(' --profile ' + shlex.quote(name) for name in selected) + '\n'
         return subprocess.run(['ssh'] + args.ssh_arg + ['-o', 'ConnectTimeout=10', args.remote, 'sh', '-s'], input=script, text=True).returncode
     if args.check:
-        return 0 if all([apply_profile(p, True) for p in profiles]) else 1
+        return 0 if all([apply_profile(p, True, plan) if plan else False
+                         for p, plan in prepare_profiles(profiles, True)]) else 1
     state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'saypipe/apps'
+    if args.restore and not state.exists():
+        print('No managed app profiles')
+        return 0
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock = state / '.lock'
     if lock.is_symlink():
         raise ValueError('refusing setup lock symlink')
     with lock.open('a') as file:
         fcntl.flock(file, fcntl.LOCK_EX)
-        for profile in profiles:
-            apply_profile(profile, False)
+        if args.restore:
+            names = args.profile or sorted(p.stem for p in state.glob('*.json'))
+            for name in names:
+                restore_profile(state, name)
+            return 0
+        for profile, plan in prepare_profiles(profiles, False):
+            if plan:
+                apply_profile(profile, False, plan)
     return 0
 
 

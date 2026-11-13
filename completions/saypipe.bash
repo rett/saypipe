@@ -30,7 +30,7 @@ _saypipe() {
             kind=hosts
             [[ $have == *" --force "* ]] || extra=--force
             [[ $have == *" --no-apps "* ]] || extra="$extra --no-apps" ;;
-        --setup-apps) kind=hosts ;;
+        --setup-apps|--restore-apps) kind=hosts ;;
         --gpu-add|--audio-add|--share-add|--link-add)
             kind=hosts; [[ $have == *" --force "* ]] || extra=--force ;;
         --probe)

@@ -33,6 +33,7 @@ _saypipe() {
     opts=(
         '--host-add:enable hosts and provision apps'
         '--setup-apps:install or refresh remote app profiles'
+        '--restore-apps:restore managed app settings'
         '--host-remove:remove hosts with their options'
         '--list:enabled hosts with their options, or one list'
         '--probe:test what hosts support'
@@ -74,7 +75,7 @@ _saypipe() {
             __saypipe_flag --force
             __saypipe_flag --no-apps
             __saypipe_hosts ;;
-        --setup-apps) __saypipe_hosts ;;
+        --setup-apps|--restore-apps) __saypipe_hosts ;;
         --gpu-add|--audio-add|--share-add|--link-add)
             __saypipe_flag --force; __saypipe_hosts ;;
         --probe)          __saypipe_flag --apply; __saypipe_hosts ;;

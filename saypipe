@@ -67,6 +67,7 @@ name=${name%.sh}
 host=
 [ "$name" != "$SELF" ] && host=$name
 
+APP_RESTORE=0
 NO_APPS=0             # --host-add can leave a minimal host unchanged.
 FORCE=0               # --force: enable hosts without checking for waypipe
 mgmt_rc=0             # exit status of management commands
@@ -447,7 +448,8 @@ here; failures are also logged to $ERROR_LOG.
 Hosts:
   --host-add [--force|--no-apps] <host>...
                                    enable hosts and provision recommended apps
-  --setup-apps <host>...            install/refresh remote app profiles (--force skips the check)
+  --setup-apps <host>...            install/refresh remote app profiles
+  --restore-apps <host>...          restore managed app settings (keep packages)
   --host-remove <host>...          remove hosts with all their options,
                                    aliases and links
   --list [<list>]                  enabled hosts with their options, or one
@@ -752,10 +754,11 @@ app_setup() {
     [ -f "$helper" ] || helper=$script_dir/../share/saypipe/setup-apps.py
     [ -f "$helper" ] || { die_soft "app setup files are missing; rerun install.sh"; return 1; }
     share_opts "$h" || return 1
+    [ "$APP_RESTORE" = 0 ] || args+=(--restore)
     for opt in "${SHARE_SSH[@]}"; do args+=("--ssh-arg=$opt"); done
     if [ -n "${SAYPIPE_APP_PROFILES:-}" ]; then args+=(--profiles-dir "$SAYPIPE_APP_PROFILES"); fi
     python3 "$helper" --remote "$h" "${args[@]}" || {
-        die_soft "$h: app setup failed; retry with --setup-apps $h (registration is retained)"; return 1;
+        die_soft "$h: app configuration failed; see the error above"; return 1;
     }
 }
 
@@ -1117,7 +1120,7 @@ complete_list() {
         links)    while IFS= read -r n; do alias_target "$n" >/dev/null || printf '%s\n' "$n"; done < <(link_names) ;;
         lists)    printf '%s\n' hosts gpu audio share aliases links defaults ;;
         options)
-            printf '%s\n' --host-add --host-remove --setup-apps --list --probe --gpu-add --gpu-remove \
+            printf '%s\n' --host-add --host-remove --setup-apps --restore-apps --list --probe --gpu-add --gpu-remove \
                 --audio-add --audio-remove --share-add --share-remove --share-exit \
                 --default-set --default-remove --alias-add --alias-remove --link-add \
                 --link-remove --completion-hosts --foreground --verbose --doctor --version --help ;;
@@ -1445,7 +1448,8 @@ if [ -z "$host" ] && [ $# -gt 0 ] && [[ $1 == -* ]] && [ "$1" != -- ]; then
         -h|--help)
             [ $# -eq 0 ] || usage_error "$op takes no arguments"
             usage; exit 0 ;;
-        --setup-apps)
+        --setup-apps|--restore-apps)
+            [ "$op" != --restore-apps ] || APP_RESTORE=1
             need_hosts "$op"
             setup_apps "${ARGS[@]}" ;;
         --host-add|--gpu-add|--audio-add|--share-add|--link-add)
