@@ -344,9 +344,10 @@ import json,os,shutil,sys
 from pathlib import Path
 base=Path(os.environ['FIXTURE'])
 assert sys.argv[1:5]==['install','-y','--no-remove','--'],sys.argv
-assert sys.argv[5:]==['example-app','xdg-utils'],sys.argv
+installed=json.loads((base/'installed.json').read_text()) if (base/'installed.json').exists() else []
+assert sys.argv[5:]==[name for name in ['example-app','xdg-utils'] if name not in installed],sys.argv
 if os.environ.get('CONFLICTING_PKG')=='1':sys.exit(100)
-(base/'installed.json').write_text(json.dumps(sys.argv[5:]))
+(base/'installed.json').write_text(json.dumps(installed+sys.argv[5:]))
 shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applications/packaged.desktop')
 ''')
     executable('pkg', '#!' + sys.executable + '\n' + '''
@@ -358,23 +359,26 @@ if sys.argv[1:3]==['info','-e']:
  names=json.loads(p.read_text()) if p.exists() else []
  sys.exit(0 if sys.argv[-1] in names else 1)
 assert sys.argv[1:5]==['install','-y','-U','--'],sys.argv
-assert sys.argv[5:]==['example-app','xdg-utils'],sys.argv
+installed=json.loads((base/'installed.json').read_text()) if (base/'installed.json').exists() else []
+assert sys.argv[5:]==[name for name in ['example-app','xdg-utils'] if name not in installed],sys.argv
 if os.environ.get('CONFLICTING_PKG')=='1':sys.exit(100)
-p.write_text(json.dumps(sys.argv[5:]))
+p.write_text(json.dumps(installed+sys.argv[5:]))
 shutil.copyfile(base/'vendor/applications/example.desktop',base/'vendor/applications/packaged.desktop')
 ''')
     package_profile = dict(profile, id='packaged', desktop_id='packaged.desktop',
                            default_mime_types=False, packages={'apt-get': ['example-app', 'xdg-utils'],
                                                                'pkg': ['example-app', 'xdg-utils']})
+    (base / 'installed.json').write_text(json.dumps(['xdg-utils']))
     (profiles / 'packaged.json').write_text(json.dumps(package_profile))
     (profiles / 'example.json').write_text(json.dumps(profile))
     run()
     events = [json.loads(line) for line in (base / 'state/saypipe/apps/package-events.jsonl').read_text().splitlines()]
-    assert events[-1]['newly_installed'] == ['example-app', 'xdg-utils']
+    assert events[-1]['newly_installed'] == ['example-app']
     run()
     assert len((base / 'state/saypipe/apps/package-events.jsonl').read_text().splitlines()) == len(events)
     # A conflict requiring removal aborts before any preference changes.
     (desktop_dir / 'packaged.desktop').unlink()
+    (base / 'installed.json').write_text('[]')
     before = target.read_bytes()
     run(success=False, extra_env={'CONFLICTING_PKG': '1'})
     assert target.read_bytes() == before

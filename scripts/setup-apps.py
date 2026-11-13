@@ -134,6 +134,9 @@ def install_packages(manager, names):
     switches = {'apt-get': ['install', '-y', '--no-remove'], 'dnf': ['install', '-y', '--setopt=obsoletes=0'],
                 'yum': ['install', '-y', '--setopt=obsoletes=0'], 'pacman': ['-S', '--needed', '--noconfirm'],
                 'zypper': ['--non-interactive', 'install', '--no-force-resolution'], 'apk': ['add'], 'pkg': ['install', '-y', '-U']}
+    missing = [name for name in names if not package_installed(manager, name)]
+    if not missing:
+        return
     prefix = []
     if os.geteuid() != 0:
         if shutil.which('sudo'):
@@ -142,9 +145,8 @@ def install_packages(manager, names):
             prefix = ['doas', '-n']
         else:
             raise ValueError('install packages as administrator first: ' + ' '.join(names))
-    missing = [name for name in names if not package_installed(manager, name)]
     package_event({'phase': 'planned', 'manager': manager, 'requested': names, 'missing': missing})
-    result = subprocess.run(prefix + [manager] + switches[manager] + ['--'] + names)
+    result = subprocess.run(prefix + [manager] + switches[manager] + ['--'] + missing)
     added = [name for name in missing if package_installed(manager, name)]
     package_event({'phase': 'finished', 'manager': manager, 'requested': names,
                    'newly_installed': added, 'exit': result.returncode})
