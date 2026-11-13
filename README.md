@@ -231,7 +231,8 @@ association edits rather than claiming them as tool changes. Interrupted setup r
 under a kernel-released file lock; the state filesystem must support `flock`.
 A pending run accepts only original or intended MIME defaults, preserving other
 choices as conflicts. Missing/corrupt state with a differing override requires
-manual inspection. Symlinked launcher overrides are refused. Removed profile definitions leave their settings in place;
+manual inspection. Symlinked launcher overrides and MIME association files are refused before
+preference changes because atomic restoration cannot replace those links. Removed profile definitions leave their settings in place;
 `--restore-apps` can restore those recorded profiles. A removed package desktop
 file triggers dependency installation when supported, or a clear failure.
 Failures return nonzero; registration is retained so

@@ -429,6 +429,10 @@ def apply_profile(profile, check, plan):
         recover_pending_associations(record)
         atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     before_associations = association_snapshot(mimes)
+    if mimes:
+        for filename in before_associations:
+            if Path(filename).is_symlink():
+                raise ValueError('refusing MIME association symlink: ' + filename)
     written_associations = {}
     if record is None:
         record = {'desktop_id': profile['desktop_id'], 'previous_defaults': current_defaults,

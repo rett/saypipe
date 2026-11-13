@@ -89,6 +89,16 @@ else:sys.exit(99)
     target = base / 'data/applications/example.desktop'
     run('--check', success=False)
     assert not (base / 'state/saypipe').exists(), 'check mutated state'
+    # A backend may follow a MIME symlink that atomic restoration cannot replace.
+    saved_defaults = base / 'saved-mimeapps.list'
+    defaults.rename(saved_defaults)
+    defaults.symlink_to(saved_defaults)
+    before_symlink = saved_defaults.read_bytes()
+    run(success=False)
+    assert defaults.is_symlink() and saved_defaults.read_bytes() == before_symlink
+    assert not target.exists()
+    defaults.unlink()
+    saved_defaults.rename(defaults)
     # First-time setup backs up an existing regular launcher, including its mode.
     target.parent.mkdir(parents=True, exist_ok=True)
     original_launcher = b'[Desktop Entry]\nType=Application\nName=Custom\nExec=app-viewer --custom %U\n'
