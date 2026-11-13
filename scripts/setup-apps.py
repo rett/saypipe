@@ -360,6 +360,12 @@ def record_association_writes(record, before, after, recovering=False):
     return changed
 
 
+def recover_pending_associations(record):
+    pending = record.pop('pending_mime', None)
+    if pending:
+        record_association_writes(record, record.pop('pending_before'), association_snapshot([pending]), recovering=True)
+
+
 def prepare_profiles(profiles, check):
     plans = []
     owners, desktop_owners = active_owners()
@@ -416,10 +422,7 @@ def apply_profile(profile, check, plan):
     if record is None and previous is not None and previous != desired:
         print('BACKUP existing user launcher: ' + str(target), flush=True)
     if record and record.get('pending_mime'):
-        pending = record['pending_mime']
-        record_association_writes(record, record['pending_before'], association_snapshot([pending]), recovering=True)
-        record.pop('pending_mime', None)
-        record.pop('pending_before', None)
+        recover_pending_associations(record)
         atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     before_associations = association_snapshot(mimes)
     written_associations = {}
@@ -493,8 +496,6 @@ def restore_profile(state, name):
         print('No managed profile: ' + name)
         return
     record = json.loads(record_path.read_text())
-    if record.get('pending_sha256'):
-        raise ValueError('finish interrupted setup before restoring ' + name)
     for other_path in state.glob('*.json'):
         if other_path == record_path:
             continue
@@ -510,13 +511,18 @@ def restore_profile(state, name):
         raise ValueError('desktop symlink preserved: ' + str(target))
     current = target.read_bytes() if target.exists() else None
     original = base64.b64decode(record['previous_desktop']) if record['previous_desktop'] is not None else None
-    managed = current is not None and digest(current) == record.get('sha256')
-    restored = record.get('restoring') and current == original
+    accepted = {record.get('sha256'), record.get('pending_sha256')}
+    managed = current is not None and digest(current) in accepted
+    restored = (record.get('restoring') or record.get('pending_sha256')) and current == original
     if not managed and not restored:
         raise ValueError('custom or missing desktop launcher preserved: ' + str(target))
     if 'previous_associations' not in record:
         raise ValueError('older setup record lacks association backups; restore from its previous_defaults manually')
+    recover_pending_associations(record)
     record['restoring'] = True
+    record.pop('pending_sha256', None)
+    if current is not None:
+        record['sha256'] = digest(current)
     atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
     restore_associations(record.get('restore_baseline', record['previous_associations']), record.get('written_associations', {}))
     if original is None:

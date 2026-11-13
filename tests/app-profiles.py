@@ -257,6 +257,20 @@ else:sys.exit(99)
     run()
     run('--restore', '--profile', 'example')
     assert read_defaults()['image/png'] == 'old.desktop'
+    # Restoration also reconciles a pending backend write without its profile file.
+    state_file.write_text(json.dumps(pending))
+    target.write_bytes(desired_launcher)
+    subprocess.run([str(tools / 'xdg-mime'), 'default', 'example.desktop', 'image/png'], env=env, check=True)
+    (profiles / 'example.json').unlink()
+    run('--restore', '--profile', 'example')
+    assert not target.exists()
+    assert read_defaults()['image/png'] == 'old.desktop'
+    assert not state_file.exists()
+    # An interruption before the first launcher write is recoverable too.
+    state_file.write_text(json.dumps(pending))
+    run('--restore', '--profile', 'example')
+    assert not state_file.exists()
+    (profiles / 'example.json').write_text(json.dumps(profile))
     run()
     # Removed profile definitions can still restore their recorded settings.
     (profiles / 'example.json').unlink()
