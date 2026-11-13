@@ -95,6 +95,14 @@ else:sys.exit(99)
     target.write_bytes(original_launcher)
     target.chmod(0o600)
     run()
+    first_record_path = base / 'state/saypipe/apps/example.json'
+    first_record = json.loads(first_record_path.read_text())
+    run('--restore', '--profile', 'example')
+    # Reproduce interruption after the initial journal but before launcher replacement.
+    first_record['pending_sha256'] = first_record.pop('sha256')
+    first_record.pop('written_associations', None)
+    first_record_path.write_text(json.dumps(first_record))
+    run()
     run('--restore', '--profile', 'example')
     assert target.read_bytes() == original_launcher
     assert target.stat().st_mode & 0o777 == 0o600
@@ -241,6 +249,11 @@ else:sys.exit(99)
     state_file.write_text(json.dumps(pending))
     target.write_bytes(desired_launcher)
     subprocess.run([str(tools / 'xdg-mime'), 'default', 'example.desktop', 'image/png'], env=env, check=True)
+    # A failed retry must retain the original recovery record, not archive it
+    # while the partially applied first attempt is still present.
+    run(success=False, extra_env={'FAIL_MIME': 'image/jpeg'})
+    assert state_file.exists()
+    assert json.loads(state_file.read_text())['pending_sha256'] == pending['pending_sha256']
     run()
     run('--restore', '--profile', 'example')
     assert read_defaults()['image/png'] == 'old.desktop'

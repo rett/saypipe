@@ -400,7 +400,9 @@ def apply_profile(profile, check, plan):
     if record and record.get('restoring'):
         raise ValueError('finish interrupted restoration before reapplying ' + profile['id'])
     if record and previous is not None and previous != desired:
-        accepted = {record.get('sha256'), record.get('pending_sha256')} if record else set()
+        accepted = {record.get('sha256'), record.get('pending_sha256')}
+        if record.get('pending_sha256') and not record.get('sha256') and record.get('previous_desktop') is not None:
+            accepted.add(digest(base64.b64decode(record['previous_desktop'])))
         if digest(previous) not in accepted:
             raise ValueError('custom desktop override preserved: ' + str(target))
     if record and record.get('sha256') and not record.get('pending_sha256'):
@@ -465,7 +467,7 @@ def apply_profile(profile, check, plan):
         else:
             atomic_write(target, previous, previous_mode)
         restore_associations(before_associations, written_associations)
-        if rollback_record.get('sha256'):
+        if rollback_record.get('sha256') or rollback_record.get('pending_sha256'):
             atomic_write(record_path, (json.dumps(rollback_record, indent=2) + '\n').encode())
         else:
             archive_record(record_path, 'rolled-back')
