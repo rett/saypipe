@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+
+- Launch again after a dropped connection: replace a shared connection that stopped responding once the host is reachable, report an unreachable host instead of claiming success, and stop apps that the lost connection left running on the host, which could swallow the next launch.
+- Find the desktop portal in `--probe` where distributions install it, outside `PATH`.
+
 ## [0.1.0] - 2026-11-13
 
 ### Fixed
