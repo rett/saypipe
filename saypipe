@@ -463,8 +463,11 @@ recover_share() {
     [ ${#SHARE_SSH[@]} -gt 0 ] || return 0
     ssh "${SHARE_SSH[@]}" -O check "$1" >/dev/null 2>&1 || return 0
     share_frozen "$1" || return 0
-    [ -z "$status_dir" ] ||
+    if [ -n "$status_dir" ]; then
         echo "the shared connection to $1 is not responding; reconnecting" > "$status_dir/preparing" 2>/dev/null
+    elif [ "${SAYPIPE_FOREGROUND:-0}" = 1 ]; then
+        echo "$SELF: the shared connection to $1 is not responding; reconnecting" >&3
+    fi
     (
         # Serialized, so a concurrent launch can't close the replacement.
         trap - EXIT INT TERM HUP
@@ -503,8 +506,10 @@ session_files() {
         if [ "$2" = shared ]; then
             [ "$shared" = 1 ] || continue
         elif [ "$pid" != - ]; then
-            # A worker that was killed, or didn't survive a reboot.
+            # A worker that was killed, or didn't survive a reboot. If only the
+            # worker died, its waypipe may still be showing the app.
             case $(ps -p "$pid" -o args= 2>/dev/null) in *--run*) continue ;; esac
+            case $(ps -A -o args= 2>/dev/null) in *"saypipe-session-${f##*/}"*) continue ;; esac
         fi
         printf '%s\n' "$f"
     done
@@ -525,12 +530,17 @@ session_pids() {
               } while (more)
               for (p in hit) print p }"
 }
+# Shells disagree on what kill -0 returns when only some processes are left.
+any_left() {
+    for p in $pids; do kill -0 "$p" 2>/dev/null && return 0; done
+    return 1
+}
 ids="$*"
 pids=$(session_pids)
 if [ -n "$pids" ]; then
     kill -TERM $pids 2>/dev/null
     n=0
-    while [ "$n" -lt 3 ] && kill -0 $pids 2>/dev/null; do sleep 1; n=$((n + 1)); done
+    while [ "$n" -lt 3 ] && any_left; do sleep 1; n=$((n + 1)); done
     kill -KILL $pids 2>/dev/null
 fi
 for id in $ids; do rm -f "/tmp/saypipe-pulse-$id.sock"; done
@@ -682,18 +692,27 @@ if [ "${1:-}" = "--run" ]; then
     [[ $log_limit =~ ^[0-9]+$ ]] && [ "$log_limit" -ge 4096 ] && [ "$log_limit" -le 1048576 ] || log_limit=65536
     startup_window=${SAYPIPE_STARTUP_WINDOW:-5}
     [[ $startup_window =~ ^[0-9]+$ ]] || startup_window=5
-    waypipe_pid='' capture_pid='' drain_pid='' cleaned=0
+    waypipe_pid='' capture_pid='' cleaned=0 worker_pid=$BASHPID
     session_id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     session_file=''
+    # report_status <exit status>: tell a launcher that is still watching.
+    report_status() {
+        [ -n "$status_dir" ] && [ -d "$status_dir" ] && [ ! -s "$status_dir/finished" ] || return 0
+        { printf '%s\n' "$1"; tail -c "$log_limit" "$log"; } > "$status_dir/finished.new" 2>/dev/null &&
+            mv -f -- "$status_dir/finished.new" "$status_dir/finished" 2>/dev/null || true
+    }
     worker_cleanup() {
-        [ "$cleaned" = 0 ] || return 0
+        local status=$?
+        # A signal can reach a new subshell before it drops these traps; only
+        # the worker itself may clean up.
+        [ "$BASHPID" = "$worker_pid" ] && [ "$cleaned" = 0 ] || return 0
         cleaned=1
+        report_status "$status"
         [ -z "$bounded_pid" ] || kill -TERM "$bounded_pid" 2>/dev/null || true
         [ -z "$session_file" ] || session_lost "$session_file" "$host"
         [ -z "$waypipe_pid" ] || kill -TERM "$waypipe_pid" 2>/dev/null || true
         [ -z "$waypipe_pid" ] || wait "$waypipe_pid" 2>/dev/null || true
         [ -z "$capture_pid" ] || kill -TERM "$capture_pid" 2>/dev/null || true
-        [ -z "$drain_pid" ] || kill -TERM "$drain_pid" 2>/dev/null || true
         audio_cleanup "$host"
         rm -rf -- "$session_dir"
     }
@@ -704,9 +723,8 @@ if [ "${1:-}" = "--run" ]; then
     # The launcher's startup watch pauses while "preparing" exists.
     [ -z "$status_dir" ] || { : > "$status_dir/preparing"; printf started > "$status_dir/started"; } 2>/dev/null || true
     wp_opts "$host"
-    share_opts "$host" || exit 1
     connected=1
-    recover_share "$host" >>"$log" 2>&1 || connected=0
+    { share_opts "$host" && recover_share "$host"; } 3>&2 >>"$log" 2>&1 || connected=0
     [ "$connected" = 0 ] || reap_sessions "$host"
     [ -z "$status_dir" ] || rm -f -- "$status_dir/preparing"
     audio_setup "$host" 2>>"$log"
@@ -738,13 +756,16 @@ if [ "${1:-}" = "--run" ]; then
         else rm -f -- "$session_file"; fi
         session_file=''
     fi
-    # Give the reader time to drain, but never wait forever for a daemon's
-    # inherited descriptor. The watchdog never holds the capture pipe open.
-    ( sleep 1; kill -TERM "$capture_pid" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 & drain_pid=$!
+    # Give the reader a second to drain, but never wait forever for a daemon's
+    # inherited descriptor.
+    n=0
+    while [ "$n" -lt 20 ] && kill -0 "$capture_pid" 2>/dev/null; do
+        sleep 0.05 2>/dev/null || { sleep 1; n=20; }
+        n=$((n + 1))
+    done
+    kill -TERM "$capture_pid" 2>/dev/null || true
     wait "$capture_pid" 2>/dev/null || true
-    kill -TERM "$drain_pid" 2>/dev/null || true
-    wait "$drain_pid" 2>/dev/null || true
-    capture_pid='' drain_pid=''
+    capture_pid=''
     failed=0
     if [ "$rc" -ne 0 ]; then
         case $rc in
@@ -755,10 +776,7 @@ if [ "${1:-}" = "--run" ]; then
     fi
     grep -q 'Failed to run program' "$log" 2>/dev/null && failed=1
     [ "$failed" = 0 ] || record_failure
-    if [ -n "$status_dir" ] && [ -d "$status_dir" ]; then
-        { printf '%s\n' "$rc"; tail -c "$log_limit" "$log"; } > "$status_dir/finished.new" 2>/dev/null &&
-            mv -f -- "$status_dir/finished.new" "$status_dir/finished" 2>/dev/null || true
-    fi
+    report_status "$rc"
     exit "$rc"
 fi
 
@@ -1354,7 +1372,9 @@ probe_host() (
 
     dir=$(mktemp -d "${TMPDIR:-/tmp}/saypipe-probe.XXXXXX") || { die_soft "cannot create a temp dir"; return; }
     m=(-o "ControlPath=$dir/%C" -o ConnectTimeout=10)
+    local probe_pid=$BASHPID
     probe_cleanup() {
+        [ "$BASHPID" = "$probe_pid" ] || return 0      # as in worker_cleanup
         ssh "${m[@]}" -O exit "$h" </dev/null >/dev/null 2>&1 || true
         rm -rf -- "$dir"
     }
@@ -1395,7 +1415,8 @@ probe_host() (
 
     if parse_waypipe_version "$facts"; then wp=$REMOTE_VERSION; else mgmt_rc=1; fi
     probe_row shell "${remote_shell:-unknown}"
-    probe_row dbus "$dbus" "${dbus/yes/private session per launch}"
+    if [ "$dbus" = yes ]; then probe_row dbus yes "private session per launch"
+    else probe_row dbus no "install dbus-run-session on $h for a private session per launch"; fi
     probe_row portal "$portal" "${backends:-no backend files found}"
     if [ -n "$wp" ]; then probe_row waypipe ok "$wp${dmabuf:+ (dmabuf: $dmabuf)}"
     else probe_row waypipe MISSING "install waypipe on $h"; fi
