@@ -23,6 +23,7 @@ test: doctor
 	bash tests/probe.sh
 	bash tests/diagnostics.sh
 	bash tests/audio-forward.sh
+	bash tests/reconnect.sh
 	bash tests/install.sh
 	@if [ "$$(uname -s)" = Linux ]; then bash tests/build-helper.sh; else echo "skip: apt-only build helper checks"; fi
 	@if command -v zsh >/dev/null; then zsh -n completions/_saypipe; else echo "skip: zsh completion syntax (zsh unavailable)"; fi

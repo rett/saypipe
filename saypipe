@@ -61,6 +61,7 @@ SETTINGS_FILE="$CONFIG_DIR/settings"
 SHARE_RUNTIME=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/saypipe-$(id -u)}
 SHARE_DIR="$SHARE_RUNTIME/saypipe/cm"
 ERROR_LOG="$STATE_DIR/errors.log"
+SESSION_DIR="$STATE_DIR/sessions"
 
 name=${0##*/}
 name=${name%.sh}
@@ -403,7 +404,7 @@ audio_setup() {
     fi
     # Random name: sshd won't replace an existing socket (StreamLocalBindUnlink
     # defaults to no), and concurrent sessions must not collide.
-    AUDIO_RSOCK=/tmp/saypipe-pulse-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n').sock
+    AUDIO_RSOCK=/tmp/saypipe-pulse-$session_id.sock
     AUDIO_SSH=(-o ExitOnForwardFailure=no -R "$AUDIO_RSOCK:$AUDIO_LSOCK")
     AUDIO_ENV=(env "PULSE_SERVER=unix:$AUDIO_RSOCK")
 }
@@ -418,6 +419,136 @@ audio_cleanup() {
     fi
     ssh "${SHARE_SSH[@]}" -o BatchMode=yes -o ConnectTimeout=5 "$1" \
         rm -f -- "$AUDIO_RSOCK" >/dev/null 2>&1
+}
+
+# ---- lost connections --------------------------------------------------------
+#
+# After a network drop the local master can take a minute to notice, and the
+# remote sshd much longer. Until then new sessions hang on the dead master, and
+# the old apps keep running unseen, where single-instance apps swallow the next
+# launch. So a launch first replaces a dead master, then stops remote sessions
+# whose connection is known to be gone.
+
+# bounded <seconds> <command...>: run it, or kill it and return 124.
+bounded_pid=''
+bounded() {
+    local deadline=$((SECONDS + $1 + 1)) rc; shift
+    "$@" <&0 & bounded_pid=$!
+    while kill -0 "$bounded_pid" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            kill -KILL "$bounded_pid" 2>/dev/null || true
+            wait "$bounded_pid" 2>/dev/null || true
+            bounded_pid=''
+            return 124
+        fi
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+    wait "$bounded_pid"; rc=$?
+    bounded_pid=''
+    return "$rc"
+}
+
+# share_frozen <host>: the shared connection doesn't answer. Other failures
+# (e.g. sshd's MaxSessions) come back promptly and don't count.
+share_frozen() {
+    bounded 5 ssh "${SHARE_SSH[@]}" -o ControlMaster=no "$1" true </dev/null >/dev/null 2>&1
+    [ $? -eq 124 ]
+}
+
+# recover_share <host>: if the host's master is dead, close it so that the
+# launch opens a new one. Only does so when a separate connection gets through:
+# if the network itself is down, the master may yet recover along with its
+# apps, so leave it alone and fail with a message.
+recover_share() {
+    [ ${#SHARE_SSH[@]} -gt 0 ] || return 0
+    ssh "${SHARE_SSH[@]}" -O check "$1" >/dev/null 2>&1 || return 0
+    share_frozen "$1" || return 0
+    [ -z "$status_dir" ] ||
+        echo "the shared connection to $1 is not responding; reconnecting" > "$status_dir/preparing" 2>/dev/null
+    (
+        # Serialized, so a concurrent launch can't close the replacement.
+        trap - EXIT INT TERM HUP
+        CONFIG_DIR=$SESSION_DIR
+        CONFIG_LOCK_DEPTH=0
+        config_lock 2>/dev/null || config_lock || exit 1
+        if ! out=$(bounded 10 ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+                       -o ConnectTimeout=5 "$1" true </dev/null 2>&1); then
+            case $out in
+                *"Permission denied"*) ;;      # needs a prompt, but reachable
+                *) echo "$SELF: cannot reach $1, and its shared connection is not responding"
+                   [ -z "$out" ] || printf '%s\n' "$out"
+                   exit 1 ;;
+            esac
+        fi
+        if share_frozen "$1"; then
+            files=$(session_files "$1" shared)
+            ssh "${SHARE_SSH[@]}" -O exit "$1" >/dev/null 2>&1
+            while IFS= read -r f; do
+                [ -z "$f" ] || session_lost "$f" "$1"
+            done <<< "$files"
+        fi
+        config_unlock
+    )
+}
+
+# Each running session has a file named after its id: "<machine> <pid> <shared>
+# <host>". The pid is the worker's, or "-" once its connection is lost.
+# session_files <host> shared|lost: this machine's matching files.
+session_files() {
+    local f machine pid shared h here
+    here=$(uname -n)
+    for f in "$SESSION_DIR"/*; do
+        [ -f "$f" ] && read -r machine pid shared h < "$f" || continue
+        [ "$machine" = "$here" ] && [ "$h" = "$1" ] || continue
+        if [ "$2" = shared ]; then
+            [ "$shared" = 1 ] || continue
+        elif [ "$pid" != - ]; then
+            # A worker that was killed, or didn't survive a reboot.
+            case $(ps -p "$pid" -o args= 2>/dev/null) in *--run*) continue ;; esac
+        fi
+        printf '%s\n' "$f"
+    done
+}
+session_lost() { printf '%s - 0 %s\n' "$(uname -n)" "$2" > "$1"; } 2>/dev/null
+
+# Stop the sessions with the given ids: waypipe's server process carries the
+# id in its arguments, and everything it started goes with it.
+REAP_REMOTE='
+session_pids() {
+    { ps -A -o pid= -o ppid= -o args= 2>/dev/null || ps -o pid,ppid,args; } |
+    awk -v ids="$ids" "
+        BEGIN { n = split(ids, id, \" \") }
+        { parent[\$1] = \$2
+          for (i = 1; i <= n; i++) if (index(\$0, \"saypipe-session-\" id[i])) hit[\$1] = 1 }
+        END { do { more = 0
+                   for (p in parent) if (!(p in hit) && (parent[p] in hit)) { hit[p] = 1; more = 1 }
+              } while (more)
+              for (p in hit) print p }"
+}
+ids="$*"
+pids=$(session_pids)
+if [ -n "$pids" ]; then
+    kill -TERM $pids 2>/dev/null
+    n=0
+    while [ "$n" -lt 3 ] && kill -0 $pids 2>/dev/null; do sleep 1; n=$((n + 1)); done
+    kill -KILL $pids 2>/dev/null
+fi
+for id in $ids; do rm -f "/tmp/saypipe-pulse-$id.sock"; done
+exit 0
+'
+# reap_sessions <host>: stop what lost sessions left running there. Failing is
+# fine; the files stay for the next launch.
+reap_sessions() {
+    local files f ids=()
+    files=$(session_files "$1" lost)
+    [ -n "$files" ] || return 0
+    while IFS= read -r f; do
+        [[ ${f##*/} =~ ^[0-9a-f]+$ ]] && ids+=("${f##*/}")
+    done <<< "$files"
+    [ ${#ids[@]} -gt 0 ] || return 0
+    bounded 15 ssh "${SHARE_SSH[@]}" -o BatchMode=yes -o ConnectTimeout=5 "$1" \
+        sh -s "${ids[@]}" <<< "$REAP_REMOTE" >/dev/null 2>&1 || return 0
+    for f in "${ids[@]}"; do rm -f -- "$SESSION_DIR/$f"; done
 }
 
 # wp_opts <host>: set WP_OPTS to the waypipe options for that host.
@@ -552,9 +683,13 @@ if [ "${1:-}" = "--run" ]; then
     startup_window=${SAYPIPE_STARTUP_WINDOW:-5}
     [[ $startup_window =~ ^[0-9]+$ ]] || startup_window=5
     waypipe_pid='' capture_pid='' drain_pid='' cleaned=0
+    session_id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    session_file=''
     worker_cleanup() {
         [ "$cleaned" = 0 ] || return 0
         cleaned=1
+        [ -z "$bounded_pid" ] || kill -TERM "$bounded_pid" 2>/dev/null || true
+        [ -z "$session_file" ] || session_lost "$session_file" "$host"
         [ -z "$waypipe_pid" ] || kill -TERM "$waypipe_pid" 2>/dev/null || true
         [ -z "$waypipe_pid" ] || wait "$waypipe_pid" 2>/dev/null || true
         [ -z "$capture_pid" ] || kill -TERM "$capture_pid" 2>/dev/null || true
@@ -566,23 +701,43 @@ if [ "${1:-}" = "--run" ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    [ -z "$status_dir" ] || { printf started > "$status_dir/started"; } 2>/dev/null || true
+    # The launcher's startup watch pauses while "preparing" exists.
+    [ -z "$status_dir" ] || { : > "$status_dir/preparing"; printf started > "$status_dir/started"; } 2>/dev/null || true
     wp_opts "$host"
     share_opts "$host" || exit 1
+    connected=1
+    recover_share "$host" >>"$log" 2>&1 || connected=0
+    [ "$connected" = 0 ] || reap_sessions "$host"
+    [ -z "$status_dir" ] || rm -f -- "$status_dir/preparing"
     audio_setup "$host" 2>>"$log"
     # Only portable ASCII shell text reaches the remote login shell. Encoding
     # avoids the different single-quote/backslash rules of fish and csh, and
     # carries multiline commands without literal newlines in SSH's command.
     remote_command="${AUDIO_ENV[*]}${AUDIO_ENV[*]:+ }$*"
     remote_command=$(printf '%s' "$remote_command" | od -An -v -to1 | awk '{for (i=1;i<=NF;i++) printf "\\0%s", $i}')
-    remote_session='cmd=$(printf "%b" "$1"); if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "${SHELL:-/bin/sh}" -c "$cmd"; else exec "${SHELL:-/bin/sh}" -c "$cmd"; fi'
+    remote_session=": saypipe-session-$session_id; "'cmd=$(printf "%b" "$1"); if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "${SHELL:-/bin/sh}" -c "$cmd"; else exec "${SHELL:-/bin/sh}" -c "$cmd"; fi'
+    run=(waypipe "${WP_OPTS[@]}" ssh "${SHARE_SSH[@]}" "${AUDIO_SSH[@]}" "$host"
+         "sh -c '$remote_session' saypipe '$remote_command'")
+    if [ "$connected" = 1 ]; then
+        mkdir -p "$SESSION_DIR" && session_file=$SESSION_DIR/$session_id &&
+            printf '%s %s %s %s\n' "$(uname -n)" "$$" "$(( ${#SHARE_SSH[@]} > 0 ))" "$host" > "$session_file"
+    else
+        run=(sh -c 'cat "$1"; exit 255' sh "$session_dir/unreachable")
+        mv -f -- "$log" "$session_dir/unreachable"; : > "$log"
+        AUDIO_RSOCK=      # nothing was forwarded
+    fi
     mkfifo "$session_dir/stream" || exit 1
     capture_log < "$session_dir/stream" & capture_pid=$!
     started=$SECONDS
-    waypipe "${WP_OPTS[@]}" ssh "${SHARE_SSH[@]}" "${AUDIO_SSH[@]}" "$host" \
-        "sh -c '$remote_session' saypipe '$remote_command'" </dev/null >"$session_dir/stream" 2>&1 & waypipe_pid=$!
+    "${run[@]}" </dev/null >"$session_dir/stream" 2>&1 & waypipe_pid=$!
     wait "$waypipe_pid"; rc=$?
     waypipe_pid=''
+    # ssh exits 255 when the connection breaks; the app may still be running.
+    if [ -n "$session_file" ]; then
+        if [ "$rc" = 255 ]; then session_lost "$session_file" "$host"
+        else rm -f -- "$session_file"; fi
+        session_file=''
+    fi
     # Give the reader time to drain, but never wait forever for a daemon's
     # inherited descriptor. The watchdog never holds the capture pipe open.
     ( sleep 1; kill -TERM "$capture_pid" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 & drain_pid=$!
@@ -1498,7 +1653,7 @@ fi
 # SAYPIPE_WAIT seconds (default 2), so a launch that fails right away (ssh
 # error, command not found) is reported here instead of only in ERROR_LOG.
 launch() {
-    local h=$1 status='' rc step=0.1 max n=0 launch_pid=''
+    local h=$1 status='' rc step=0.1 max n=0 launch_pid='' prep=0 prep_max told=0
     launch_cleanup() {
         if [ -n "$launch_pid" ]; then
             kill -TERM "$launch_pid" 2>/dev/null || true
@@ -1529,7 +1684,19 @@ launch() {
     fi
     sleep "$step" 2>/dev/null || step=1
     max=$(awk -v w="${SAYPIPE_WAIT:-2}" -v s="$step" 'BEGIN { printf "%d", w / s }')
-    while [ "$n" -lt "$max" ] && [ ! -s "$status/finished" ]; do sleep "$step"; n=$((n + 1)); done
+    prep_max=$(awk -v s="$step" 'BEGIN { printf "%d", 60 / s }')
+    while [ "$n" -lt "$max" ] && [ ! -s "$status/finished" ]; do
+        if [ -e "$status/preparing" ] && [ "$prep" -lt "$prep_max" ]; then
+            # Checking or replacing the connection; the app hasn't started.
+            prep=$((prep + 1))
+            if [ "$told" = 0 ] && [ -s "$status/preparing" ]; then
+                printf '%s: %s\n' "$SELF" "$(cat "$status/preparing" 2>/dev/null)" >&2; told=1
+            fi
+        else
+            n=$((n + 1))
+        fi
+        sleep "$step"
+    done
     rc=0
     if [ -s "$status/finished" ]; then
         rc=$(head -n 1 "$status/finished")
