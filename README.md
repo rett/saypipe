@@ -199,6 +199,21 @@ a dropped connection closes every app on that host at once.
 `saypipe --share-exit <host>` closes a stuck master (and its apps). Hosts
 without the option use whatever your ssh config says.
 
+### After a dropped connection
+
+Launching again is enough. If the shared connection doesn't respond within
+5 s and a separate connection reaches the host, saypipe replaces it, which
+closes the apps that were frozen on it. If the host can't be reached either,
+the launch fails with a message and the shared connection is left alone, as
+its apps may recover.
+
+A host can take much longer to notice the drop, and keeps the old apps running
+without a display. Single-instance apps would hand the next launch to that
+hidden copy, so the next launch first stops what lost sessions left running
+there: SIGTERM, then SIGKILL after 3 s. It only touches sessions started from
+this machine whose connection is known to be gone. This cleanup needs ssh
+authentication that doesn't prompt.
+
 ### Default commands
 
 A host can have a command that runs when none is given, and a global default
@@ -318,6 +333,8 @@ failure, default `2`), `SAYPIPE_FOREGROUND`, `SAYPIPE_STARTUP_WINDOW`,
 - `~/.config/saypipe/settings`: `<key> <value>` per line (`completion-hosts`).
 - `$XDG_RUNTIME_DIR/saypipe/cm/`: control sockets of shared connections.
 - `~/.local/state/saypipe/errors.log`: failed launches.
+- `~/.local/state/saypipe/sessions/`: running and lost sessions, for cleanup
+  after a dropped connection.
 
 ## License
 
