@@ -28,10 +28,14 @@ done
 export TEST_SCENARIO=valid
 "$app" --host-add testhost > "$TEST_ROOT/out"
 grep -q 'enabled (custom dev build)' "$TEST_ROOT/out"
+sed -i.bak 's/tool=dbus-run-session\\n//' "$SAYPIPE_BIN_DIR/ssh"
+"$app" --probe testhost > "$TEST_ROOT/out" 2>&1 || true
+grep -q 'dbus *no *install dbus-run-session' "$TEST_ROOT/out"
+mv "$SAYPIPE_BIN_DIR/ssh.bak" "$SAYPIPE_BIN_DIR/ssh"
 # Root-safe failure injection and parent-process exit propagation.
 mkdir "$XDG_CONFIG_HOME/saypipe/share-hosts"
 if "$app" --probe --apply testhost > "$TEST_ROOT/out" 2> "$TEST_ROOT/err"; then exit 1; fi
-! grep -q 'connection sharing enabled' "$TEST_ROOT/out"
+refute grep -q 'connection sharing enabled' "$TEST_ROOT/out"
 rmdir "$XDG_CONFIG_HOME/saypipe/share-hosts"
 export TEST_SCENARIO=timeout
 if SAYPIPE_PROBE_TIMEOUT=0.2 "$app" --probe testhost > "$TEST_ROOT/out" 2> "$TEST_ROOT/err"; then exit 1; fi
