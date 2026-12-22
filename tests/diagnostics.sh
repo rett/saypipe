@@ -24,7 +24,7 @@ before=$(cksum "$XDG_CONFIG_HOME/saypipe/hosts")
 if WAYLAND_DISPLAY=missing SECRET_TOKEN=never-print-this "$app" --doctor > "$TEST_ROOT/out"; then exit 1; fi
 grep -q 'display.*missing' "$TEST_ROOT/out"
 grep -q 'OpenSSH fixture' "$TEST_ROOT/out"
-! grep -q never-print-this "$TEST_ROOT/out"
+refute grep -q never-print-this "$TEST_ROOT/out"
 [ "$(cksum "$XDG_CONFIG_HOME/saypipe/hosts")" = "$before" ]
 for option in --version --doctor; do
  actual=0; "$app" "$option" unexpected >/dev/null 2>&1 || actual=$?

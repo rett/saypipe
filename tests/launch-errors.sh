@@ -18,6 +18,13 @@ chmod +x "$SAYPIPE_BIN_DIR/waypipe"
 export TEST_CASE=early
 if "$app" --foreground demo app > "$TEST_ROOT/out" 2>&1; then exit 1; fi
 grep -q 'exit 3' "$XDG_STATE_HOME/saypipe/errors.log"
+# Helpers stopped at the end must not run the worker's cleanup (a race).
+for n in {1..15}; do
+    rm -f "$XDG_STATE_HOME/saypipe/errors.log"
+    "$app" --foreground demo app > "$TEST_ROOT/out" 2>&1 && exit 1
+    grep -q 'exit 3' "$XDG_STATE_HOME/saypipe/errors.log"
+    refute grep -Eq 'wait_for|No such file' "$TEST_ROOT/out"
+done
 export TEST_CASE=delayed
 SAYPIPE_WAIT=0 "$app" demo app
 sleep 1
@@ -45,7 +52,7 @@ for n in {1..100}; do [ -s "$WAIT_PID" ] && break; sleep 0.05; done
 transport=$(cat "$WAIT_PID")
 kill -TERM "$launcher"
 wait "$launcher" && exit 1
-! kill -0 "$transport" 2>/dev/null
+refute kill -0 "$transport" 2>/dev/null
 # A detached startup watch owns only its status directory, not the app.
 rm -f "$WAIT_PID"
 SAYPIPE_WAIT=30 "$app" demo app & launcher=$!

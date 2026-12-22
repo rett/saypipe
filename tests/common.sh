@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: MIT
 # Source from test scripts to confine all application state and commands.
 set -euo pipefail
+# refute <command...>: fail if it succeeds. (set -e ignores a plain "! command".)
+refute() {
+    if "$@"; then printf 'unexpected success: %s\n' "$*" >&2; exit 1; fi
+}
 unset PULSE_SERVER PULSE_RUNTIME_PATH SSH_AUTH_SOCK
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/saypipe-test.XXXXXX")
 trap 'rm -rf -- "$TEST_ROOT"' EXIT

@@ -24,7 +24,7 @@ ln -s "$TEST_ROOT/commands" "$cfg/commands"
 # Invalid targets cannot be mistaken for a successful write, even as root.
 mkdir "$cfg/gpu-hosts"
 if "$app" --gpu-add host1 > "$TEST_ROOT/out" 2> "$TEST_ROOT/err"; then exit 1; fi
-! grep -q 'GPU enabled' "$TEST_ROOT/out"
+refute grep -q 'GPU enabled' "$TEST_ROOT/out"
 rmdir "$cfg/gpu-hosts"
 # An inherited user@host entry is never silently removed.
 printf 'plain\n' > "$cfg/hosts"

@@ -6,6 +6,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
+### Fixed
+
+- Report a launch that fails while preparing its connection right away, instead of waiting a minute and claiming success.
+- Give apps left over from a lost connection their full 3 seconds to exit on hosts whose `sh` is dash.
+- Keep an app running when only its local saypipe worker was killed and its connection still works.
+- Stop a finishing launch from occasionally deleting its own output before the failure is logged or reported.
+- Say in foreground mode when a dead shared connection is being replaced, and explain a missing D-Bus session helper in `--probe`.
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed
