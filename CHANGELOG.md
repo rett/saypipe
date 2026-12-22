@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
 ### Fixed
 
 - Report a launch that fails while preparing its connection right away, instead of waiting a minute and claiming success.
