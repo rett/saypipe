@@ -1118,8 +1118,14 @@ share_exit() {
 # shell doesn't matter). One "key=value" per line.
 PROBE_REMOTE="$WAYPIPE_REMOTE"'
 printf "shell=%s\n" "${SHELL:-/bin/sh}"
-for tool in sh dbus-run-session xdg-desktop-portal; do
+for tool in sh dbus-run-session; do
     if command -v "$tool" >/dev/null 2>&1; then printf "tool=%s\n" "$tool"; fi
+done
+# D-Bus starts the portal from a private directory that is rarely in PATH.
+for f in "$(command -v xdg-desktop-portal 2>/dev/null)" /usr/libexec/xdg-desktop-portal \
+         /usr/lib/xdg-desktop-portal /usr/lib/xdg-desktop-portal/xdg-desktop-portal \
+         /usr/local/libexec/xdg-desktop-portal; do
+    if [ -f "$f" ] && [ -x "$f" ]; then echo "tool=xdg-desktop-portal"; break; fi
 done
 for d in /usr/share /usr/local/share; do
     for f in "$d"/xdg-desktop-portal/portals/*.portal; do

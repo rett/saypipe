@@ -47,6 +47,18 @@ snippet=${snippet//\/usr\/lib/"$TEST_ROOT/lib"}
 snippet=${snippet//\/usr\/local\/lib/"$TEST_ROOT/other"}
 result=$(sh -c "$snippet")
 [ "$result" = socket+libpulse ]
+# The portal is found in its private directory, outside PATH.
+snippet=$(sed -n '/^for f in "$(command -v xdg-desktop-portal/,/^done$/p' saypipe)
+[ -n "$snippet" ]
+snippet=${snippet//\/usr\//"$TEST_ROOT/usr/"}
+[ -z "$(PATH=/nonexistent /bin/sh -c "$snippet")" ]
+for f in usr/libexec/xdg-desktop-portal usr/lib/xdg-desktop-portal; do
+    mkdir -p "$TEST_ROOT/${f%/*}"
+    printf '#!/bin/sh\n' > "$TEST_ROOT/$f"
+    chmod +x "$TEST_ROOT/$f"
+    [ "$(PATH=/nonexistent /bin/sh -c "$snippet")" = tool=xdg-desktop-portal ]
+    rm "$TEST_ROOT/$f"
+done
 # Ctrl-C must interrupt the public probe immediately, including async SSH.
 if command -v python3 >/dev/null 2>&1; then
     export TEST_SCENARIO=interrupt TEST_SSH_PID=$TEST_ROOT/ssh-pid
